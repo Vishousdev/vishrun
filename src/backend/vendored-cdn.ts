@@ -8,6 +8,8 @@ import babel from '../vendor/cdn/babel-standalone-7.26.10.min.js.txt';
 import vue from '../vendor/cdn/vue-3.5.13.global.prod.js.txt';
 import vueRouter from '../vendor/cdn/vue-router-4.6.4.global.prod.js.txt';
 import emojiPicker from '../vendor/cdn/emoji-picker-element-1.26.3.bundle.js.txt';
+import marked from '../vendor/cdn/marked-15.0.12.min.js.txt';
+import html2canvas from '../vendor/cdn/html2canvas-1.4.1.min.js.txt';
 
 // Cards load these from public CDNs; the host proxy no longer serves JavaScript,
 // so Vishrun ships pinned builds and answers those URLs locally.
@@ -30,6 +32,11 @@ const LIBS: VendoredLib[] = [
   { id: 'arco', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?@arco-design\/web-react(?:@2(?:\.[\d.]+)?)?\/dist\/arco(?:\.min)?\.js$/, body: arco },
   { id: 'babel', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?@babel\/standalone(?:@7[\d.]*)?\/babel(?:\.min)?\.js$|\/ajax\/libs\/babel-standalone\/7[\d.]*\/babel(?:\.min)?\.js$/, body: babel },
   { id: 'emoji-picker-element', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?emoji-picker-element(?:@(?:\^|%5E)?1(?:\.[\d.]+)?)?\/(?:index|picker)\.js$/i, body: emojiPicker },
+  // Unversioned marked.min.js on these CDNs serves 15.x.
+  { id: 'marked', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?marked(?:@(?:\^|%5E)?15(?:\.[\d.]+)?)?\/marked\.min\.js$|\/ajax\/libs\/marked\/15[\d.]*\/marked\.min\.js$/, body: marked },
+  { id: 'html2canvas', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?html2canvas(?:@(?:\^|%5E)?1(?:\.[\d.]+)?)?\/dist\/html2canvas(?:\.min)?\.js$|\/ajax\/libs\/html2canvas\/1[\d.]*\/html2canvas(?:\.min)?\.js$/, body: html2canvas },
+  // The project's own site serves the latest release, 1.4.1.
+  { id: 'html2canvas', hosts: new Set(['html2canvas.hertzen.com']), path: /^\/dist\/html2canvas(?:\.min)?\.js$/, body: html2canvas },
   { id: 'vue', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?vue(?:@3(?:\.[\d.]+)?)?\/dist\/vue\.global(?:\.prod)?\.js$|\/ajax\/libs\/vue\/3[\d.]*\/vue\.global(?:\.prod)?(?:\.min)?\.js$/, body: vue },
   { id: 'vue-router', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?vue-router(?:@4(?:\.[\d.]+)?)?\/dist\/vue-router\.global(?:\.prod)?(?:\.min)?\.js$|\/ajax\/libs\/vue-router\/4[\d.]*\/vue-router\.global(?:\.prod)?(?:\.min)?\.js$/, body: vueRouter },
 ];

@@ -259,6 +259,8 @@ const CDN_SCRIPT_HOSTS: ReadonlySet<string> = new Set([
   'esm.sh',
   'esm.run',
   'cdn.skypack.dev',
+  // Not a CDN: html2canvas's own site, which cards load it from.
+  'html2canvas.hertzen.com',
 ]);
 
 // Any external `<script [type=...] src="https://...">…</script>`. Host

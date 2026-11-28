@@ -17,6 +17,8 @@ stored with a `.txt` extension so they bundle as text.
 | babel-standalone-7.26.10.min.js.txt | @babel/standalone (babel.min.js) | 7.26.10 | MIT |
 | vue-3.5.13.global.prod.js.txt | vue (dist/vue.global.prod.js) | 3.5.13 | MIT |
 | vue-router-4.6.4.global.prod.js.txt | vue-router (dist/vue-router.global.prod.js) | 4.6.4 | MIT |
+| html2canvas-1.4.1.min.js.txt | html2canvas (dist/html2canvas.min.js) | 1.4.1 | MIT |
+| marked-15.0.12.min.js.txt | marked (marked.min.js) | 15.0.12 | MIT |
 | emoji-picker-element-1.26.3.bundle.js.txt | emoji-picker-element + emoji-picker-element-data (en/emojibase) | 1.26.3 / 1.7.0 | Apache-2.0 |
 
 Tailwind: cdn.tailwindcss.com serves the v3 Play CDN, which is not published to
