@@ -1389,7 +1389,8 @@ var CDN_SCRIPT_HOSTS = new Set([
   "cdnjs.cloudflare.com",
   "esm.sh",
   "esm.run",
-  "cdn.skypack.dev"
+  "cdn.skypack.dev",
+  "html2canvas.hertzen.com"
 ]);
 var CDN_SCRIPT_RE = /<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"']+)["'][^>]*>\s*<\/script>/gi;
 function isCdnScriptUrl(url) {

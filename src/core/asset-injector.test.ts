@@ -69,6 +69,7 @@ test('isCdnScriptUrl accepts known CDN hosts', () => {
   expect(isCdnScriptUrl(JSDELIVR)).toBe(true);
   expect(isCdnScriptUrl(CDNJS)).toBe(true);
   expect(isCdnScriptUrl('https://esm.sh/preact')).toBe(true);
+  expect(isCdnScriptUrl('https://html2canvas.hertzen.com/dist/html2canvas.min.js')).toBe(true);
 });
 
 test('isCdnScriptUrl rejects dedicated-path hosts and decoys', () => {
