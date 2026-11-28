@@ -503,6 +503,20 @@ async function handle(op: string, args: Record<string, unknown>, userId: string)
       }
       return true;
     }
+    // Widget downloads (Lumiverse file transfers): start, write in order, finish.
+    case 'file_start': {
+      const name = String(args.name || 'download').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200);
+      const mime = typeof args.mime === 'string' ? args.mime : undefined;
+      return (await api.files.create({ fileName: name, size: Number(args.size), mimeType: mime, userId })).fileId;
+    }
+    case 'file_chunk': {
+      const bin = atob(String(args.data ?? ''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return api.files.writeChunk(String(args.fileId), Number(args.offset), bytes, userId);
+    }
+    case 'file_finish':
+      return (await api.files.finish(String(args.fileId), userId)).fileId;
     case 'msg_delete': {
       if (!chatId) return false;
       const ids = Array.isArray(args.messageIds) ? args.messageIds.filter((x): x is string => typeof x === 'string') : [];

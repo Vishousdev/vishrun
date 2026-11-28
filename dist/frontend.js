@@ -686,6 +686,89 @@ function greetingSwipes(index, isUser, content, greetings) {
   return index === 0 && !isUser && greetings.length > 1 ? { swipe_id: greetingIndex(content, greetings), swipes: [...greetings] } : { swipe_id: 0, swipes: [content] };
 }
 
+// src/preset-scripts/rpc.ts
+var TIMEOUT_MS2 = 1e4;
+var counter2 = 0;
+function presetRpc(ctx, op, args = {}, timeoutMs = TIMEOUT_MS2) {
+  const requestId = `vishrun-ps-${Date.now()}-${++counter2}`;
+  return new Promise((resolve, reject) => {
+    let unsub = null;
+    const timer = setTimeout(() => {
+      unsub?.();
+      reject(new Error(`[vishrun] preset ${op} timed out`));
+    }, timeoutMs);
+    unsub = ctx.onBackendMessage((payload) => {
+      const p = payload;
+      if (!p || p.type !== "vr_preset_response" || p.requestId !== requestId)
+        return;
+      clearTimeout(timer);
+      unsub?.();
+      if (p.error)
+        reject(new Error(p.error));
+      else
+        resolve(p.result);
+    });
+    ctx.sendToBackend({ type: "vr_preset", requestId, op, args });
+  });
+}
+
+// src/render/download-bridge.ts
+function isWidgetDownload(p) {
+  const d = p;
+  return !!d && d.kind === "vishrun-download" && typeof d.name === "string" && typeof d.mime === "string" && d.data instanceof ArrayBuffer;
+}
+var CHUNK = 1024 * 1024;
+function toBase64(bytes) {
+  let bin = "";
+  for (let i = 0;i < bytes.length; i += 32768)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  return btoa(bin);
+}
+async function saveWidgetDownload(ctx, d, rpc = presetRpc) {
+  const files = ctx.files;
+  if (!files) {
+    console.warn("[vishrun] widget download needs Lumiverse file transfers");
+    return;
+  }
+  const bytes = new Uint8Array(d.data);
+  const fileId = await rpc(ctx, "file_start", { name: d.name, mime: d.mime, size: bytes.length });
+  for (let at = 0;at < bytes.length; at += CHUNK) {
+    await rpc(ctx, "file_chunk", { fileId, offset: at, data: toBase64(bytes.subarray(at, at + CHUNK)) });
+  }
+  await rpc(ctx, "file_finish", { fileId });
+  files.download(fileId);
+}
+function downloadShim() {
+  return `<script>(function(){
+var sb=window.spindleSandbox;
+if(!sb||typeof sb.postMessage!=='function')return;
+var blobs=new Map(),make=URL.createObjectURL;
+URL.createObjectURL=function(o){var u=make.apply(URL,arguments);if(o instanceof Blob)blobs.set(u,o);return u;};
+function read(href){
+  if(href.indexOf('data:')===0){
+    var i=href.indexOf(','),meta=href.slice(5,i),body=href.slice(i+1);
+    var mime=meta.split(';')[0]||'application/octet-stream',bytes;
+    if(/;base64/i.test(meta)){var bin=atob(body);bytes=new Uint8Array(bin.length);for(var k=0;k<bin.length;k++)bytes[k]=bin.charCodeAt(k);}
+    else bytes=new TextEncoder().encode(decodeURIComponent(body));
+    return Promise.resolve({mime:mime,data:bytes.buffer});
+  }
+  var b=blobs.get(href);
+  return b?b.arrayBuffer().then(function(d){return {mime:b.type||'application/octet-stream',data:d};}):null;
+}
+function save(a){
+  if(!a.hasAttribute('download'))return false;
+  var p=read(a.href||'');
+  if(!p)return false;
+  var name=a.getAttribute('download')||'download';
+  p.then(function(r){sb.postMessage({kind:'vishrun-download',name:name,mime:r.mime,data:r.data});});
+  return true;
+}
+var click=HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click=function(){if(!save(this))return click.apply(this,arguments);};
+document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[download]');if(a&&save(a))e.preventDefault();},true);
+})();</script>`;
+}
+
 // src/core/dispatch-slash.ts
 function isDispatchSlashResponse(p, requestId) {
   if (!p || typeof p !== "object")
@@ -809,32 +892,6 @@ function handleHostAlert(payload, deps = {}) {
   } catch (e) {
     console.warn("[vishrun] alert failed:", e);
   }
-}
-
-// src/preset-scripts/rpc.ts
-var TIMEOUT_MS2 = 1e4;
-var counter2 = 0;
-function presetRpc(ctx, op, args = {}, timeoutMs = TIMEOUT_MS2) {
-  const requestId = `vishrun-ps-${Date.now()}-${++counter2}`;
-  return new Promise((resolve, reject) => {
-    let unsub = null;
-    const timer = setTimeout(() => {
-      unsub?.();
-      reject(new Error(`[vishrun] preset ${op} timed out`));
-    }, timeoutMs);
-    unsub = ctx.onBackendMessage((payload) => {
-      const p = payload;
-      if (!p || p.type !== "vr_preset_response" || p.requestId !== requestId)
-        return;
-      clearTimeout(timer);
-      unsub?.();
-      if (p.error)
-        reject(new Error(p.error));
-      else
-        resolve(p.result);
-    });
-    ctx.sendToBackend({ type: "vr_preset", requestId, op, args });
-  });
 }
 
 // src/preset-scripts/dialogs.ts
@@ -4890,7 +4947,7 @@ function buildHeadInjection(iframeCtx) {
     greetings: cardGreetings(getActiveCard())
   }) : "";
   const mvu = shouldInjectMvuShim(iframeCtx.env) ? mvuShim({ variablesSnapshot: iframeCtx.variablesSnapshot }) : "";
-  return viewportVarShim() + buildViewportHeightShim() + setChatMessagesShim() + clipboardAlertShim() + triggerSlashShim() + eventEmitShim() + externalImageProxyHelper() + cssUrlProxyShim() + audioProxyHelper() + fetchBridgeShim() + fontLoaderShim() + jquery + lodash + thHelpers + mvu;
+  return viewportVarShim() + buildViewportHeightShim() + setChatMessagesShim() + clipboardAlertShim() + downloadShim() + triggerSlashShim() + eventEmitShim() + externalImageProxyHelper() + cssUrlProxyShim() + audioProxyHelper() + fetchBridgeShim() + fontLoaderShim() + jquery + lodash + thHelpers + mvu;
 }
 function setChatMessagesShim() {
   const diagJson = JSON.stringify(VSH_VISHRUN_DIAG);
@@ -5258,6 +5315,8 @@ function routeChildMessage(frame, payload, ctx, iframeCtx) {
     handleTriggerSlash(p.payload, ctx);
   } else if (p.kind === "alert") {
     handleHostAlert(p.payload);
+  } else if (isWidgetDownload(payload)) {
+    saveWidgetDownload(ctx, payload).catch((e) => console.warn("[vishrun] widget download failed", e));
   } else if (isScriptEvent(payload)) {
     emitScriptEvent(payload.event, payload.args);
   } else if (isFontRequest(payload)) {
