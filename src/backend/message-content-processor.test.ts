@@ -1,6 +1,6 @@
 import { test, expect } from 'bun:test';
 import type { MessageContentProcessorCtxDTO } from 'lumiverse-spindle-types';
-import { expandSelfClosingTags, processMessageContent } from './message-content-processor';
+import { expandGreetingTags, expandSelfClosingTags, processMessageContent } from './message-content-processor';
 import type { SetvarOp } from './setvar-ops';
 
 function makeCtx(overrides: Partial<MessageContentProcessorCtxDTO> & { content: string }): MessageContentProcessorCtxDTO {
@@ -178,4 +178,29 @@ test('processMessageContent: plain narrative passes through unchanged', async ()
     { applySetvarOp: noopSetvar().fn },
   );
   expect(result).toBeUndefined();
+});
+
+function makeChatMock() {
+  const calls: Array<{ chatId: string; messageId: string; patch: { content?: string } }> = [];
+  return {
+    calls,
+    updateMessage: async (chatId: string, messageId: string, patch: { content?: string }) => {
+      calls.push({ chatId, messageId, patch });
+      return null as never;
+    },
+  };
+}
+
+test('expandGreetingTags expands self-closing tags in an edited greeting', async () => {
+  const chat = makeChatMock();
+  await expandGreetingTags({ chatId: 'c', message: { id: 'm', content: 'a <Foo/> b', extra: { greeting: true } } }, chat);
+  expect(chat.calls).toEqual([{ chatId: 'c', messageId: 'm', patch: { content: 'a <Foo></Foo> b' } }]);
+});
+
+test('expandGreetingTags skips non-greetings and greetings without self-closing tags', async () => {
+  const chat = makeChatMock();
+  await expandGreetingTags({ chatId: 'c', message: { id: 'm', content: 'a <Foo/> b', extra: {} } }, chat);
+  await expandGreetingTags({ chatId: 'c', message: { id: 'm', content: 'a <Foo></Foo> b', extra: { greeting: true } } }, chat);
+  await expandGreetingTags(null, chat);
+  expect(chat.calls).toEqual([]);
 });

@@ -1144,8 +1144,22 @@ async function processMessageContent(ctx, deps = {}) {
   const stripped = content.trim();
   return { content: stripped.length > 0 ? stripped : EMPTY_REPLACEMENT };
 }
+async function expandGreetingTags(payload, chat = api.chat) {
+  const p = payload;
+  const m = p?.message;
+  if (typeof p?.chatId !== "string" || typeof m?.id !== "string" || typeof m.content !== "string")
+    return;
+  if (m.extra?.greeting !== true)
+    return;
+  const content = expandSelfClosingTags(m.content);
+  if (content !== m.content)
+    await chat.updateMessage(p.chatId, m.id, { content });
+}
 function installMessageContentProcessor() {
   api.registerMessageContentProcessor((ctx) => processMessageContent(ctx), 50);
+  api.on("MESSAGE_EDITED", (payload) => {
+    expandGreetingTags(payload).catch((err) => varsLog.warn("greeting tag expansion failed:", err instanceof Error ? err.message : String(err)));
+  });
 }
 
 // src/backend/dispatch-slash.ts
@@ -5658,15 +5672,10 @@ async function handleGetMessagesSnapshot(chatId, userId, chat = api.chat, chats 
       const derived = first.swipes.length <= 1 || first.swipes.every((s) => greetingIndex(s, known) >= 0);
       if (greetings.length > 1 && derived) {
         const shown = greetingIndex(first.message, greetings);
-        const activeIdx = shown >= 0 ? shown : first.swipe_id >= 0 && first.swipe_id < greetings.length ? first.swipe_id : 0;
-        const aligned = greetings.slice();
-        aligned[activeIdx] = first.message;
-        const changed = activeIdx !== first.swipe_id || aligned.length !== first.swipes.length || aligned.some((g, i) => g !== first.swipes[i]);
-        first.swipes = aligned;
+        const activeIdx = shown >= 0 ? shown : 0;
+        first.swipes = greetings.slice();
+        first.swipes[activeIdx] = first.message;
         first.swipe_id = activeIdx;
-        if (changed) {
-          await chat.updateMessage(chatId, messages[0].id, { swipes: aligned, swipe_id: activeIdx }).catch((e) => log.warn("initial-message swipes persist failed (read serves derived):", e instanceof Error ? e.message : String(e)));
-        }
       }
     } catch (err) {
       log.warn("initial-message swipes derive failed:", err instanceof Error ? err.message : String(err));

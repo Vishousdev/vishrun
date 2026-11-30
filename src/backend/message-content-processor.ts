@@ -78,6 +78,23 @@ export async function processMessageContent(
   return { content: stripped.length > 0 ? stripped : EMPTY_REPLACEMENT };
 }
 
+// The host saves a greeting switch without the processor chain, so the card
+// text keeps its self-closing tags. Expand them the same way on that edit.
+export async function expandGreetingTags(
+  payload: unknown,
+  chat: Pick<typeof api.chat, 'updateMessage'> = api.chat,
+): Promise<void> {
+  const p = payload as { chatId?: unknown; message?: { id?: unknown; content?: unknown; extra?: { greeting?: unknown } } } | null;
+  const m = p?.message;
+  if (typeof p?.chatId !== 'string' || typeof m?.id !== 'string' || typeof m.content !== 'string') return;
+  if (m.extra?.greeting !== true) return;
+  const content = expandSelfClosingTags(m.content);
+  if (content !== m.content) await chat.updateMessage(p.chatId, m.id, { content });
+}
+
 export function installMessageContentProcessor(): void {
   api.registerMessageContentProcessor((ctx) => processMessageContent(ctx), 50);
+  api.on('MESSAGE_EDITED', (payload) => {
+    expandGreetingTags(payload).catch((err) => varsLog.warn('greeting tag expansion failed:', err instanceof Error ? err.message : String(err)));
+  });
 }
