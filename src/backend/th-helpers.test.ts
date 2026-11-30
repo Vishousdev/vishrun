@@ -124,55 +124,25 @@ test('handleGetMessagesSnapshot propagates userId to chats.get and characters.ge
   expect(charApi.seen.charactersUserId).toBe('user-42');
 });
 
-test('handleGetMessagesSnapshot persists the derived swipes to the DB on a fresh chat', async () => {
-  const chatApi = makeChatApi(makeMessages([{ content: 'first greeting', swipes: [] }]));
+test('handleGetMessagesSnapshot serves the card greetings as swipes without saving them', async () => {
+  const chatApi = makeChatApi(makeMessages([{ content: 'alt2', swipes: [] }]));
   const charApi = makeCharApi({ first_mes: 'first greeting', alternate_greetings: ['alt1', 'alt2', 'alt3'] });
-  await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
-  expect(chatApi.updates.length).toBe(1);
-  const patch = chatApi.updates[0].patch as { swipes?: string[]; swipe_id?: number };
-  expect(patch.swipes).toEqual(['first greeting', 'alt1', 'alt2', 'alt3']);
-  expect(patch.swipe_id).toBe(0);
-  expect(chatApi.updates[0].messageId).toBe('msg-0');
+  const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
+  expect(snap[0].swipes).toEqual(['first greeting', 'alt1', 'alt2', 'alt3']);
+  expect(snap[0].swipe_id).toBe(2);
+  // Lumiverse writes message text into the active slot: a saved list would be overwritten.
+  expect(chatApi.updates.length).toBe(0);
 });
 
-test('handleGetMessagesSnapshot persist is idempotent (second read sees populated swipes, no re-write)', async () => {
-  const chatApi = makeChatApi(makeMessages([{ content: 'g', swipes: [] }]));
-  const charApi = makeCharApi({ first_mes: 'g', alternate_greetings: ['a1', 'a2'] });
-  await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
-  expect(chatApi.updates.length).toBe(1);
-  // Second read: the mock now returns the populated swipes, so the guard skips.
-  const snap2 = await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
-  expect(chatApi.updates.length).toBe(1);
-  expect(snap2[0].swipes).toEqual(['g', 'a1', 'a2']);
-});
 
-test('handleGetMessagesSnapshot aligns active slot to current content (persist does not rewrite the visible greeting)', async () => {
-  // DB content differs from card first_mes (e.g. macro-rendered). The active
-  // slot must keep the displayed content, not the raw first_mes.
+test('handleGetMessagesSnapshot keeps an edited greeting in the active slot', async () => {
   const chatApi = makeChatApi(makeMessages([{ content: 'rendered greeting', swipes: [] }]));
   const charApi = makeCharApi({ first_mes: 'raw {{user}} greeting', alternate_greetings: ['a1', 'a2'] });
   const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
-  const patch = chatApi.updates[0].patch as { swipes?: string[] };
-  expect(patch.swipes).toEqual(['rendered greeting', 'a1', 'a2']);
   expect(snap[0].swipes).toEqual(['rendered greeting', 'a1', 'a2']);
+  expect(snap[0].swipe_id).toBe(0);
 });
 
-test('handleGetMessagesSnapshot still serves derived swipes when the persist write fails', async () => {
-  const restoreWarn = console.warn;
-  console.warn = mock(() => {});
-  try {
-    const messages = makeMessages([{ content: 'g', swipes: [] }]);
-    const throwingChat = {
-      getMessages: async () => messages,
-      updateMessage: async () => { throw new Error('write blocked'); },
-    } as unknown as import('lumiverse-spindle-types').SpindleAPI['chat'];
-    const charApi = makeCharApi({ first_mes: 'g', alternate_greetings: ['a1', 'a2', 'a3'] });
-    const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', throwingChat, charApi.chats, charApi.characters);
-    expect(snap[0].swipes).toEqual(['g', 'a1', 'a2', 'a3']);
-  } finally {
-    console.warn = restoreWarn;
-  }
-});
 
 test('handleGetMessagesSnapshot does not clobber already-populated initial swipes', async () => {
   const chatApi = makeChatApi(makeMessages([{ content: 'regen A', swipes: ['g0', 'regen A', 'regen B'], swipeId: 1 }]));
@@ -437,5 +407,5 @@ test('handleGetMessagesSnapshot re-derives a stored set of card greetings in Sil
   const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
   expect(snap[0].swipes).toEqual(['Home', 'A']);
   expect(snap[0].swipe_id).toBe(1);
-  expect(chatApi.updates[0].patch).toMatchObject({ swipes: ['Home', 'A'], swipe_id: 1 });
+  expect(chatApi.updates.length).toBe(0);
 });

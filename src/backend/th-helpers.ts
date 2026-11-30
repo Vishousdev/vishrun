@@ -190,11 +190,11 @@ export async function handleGetMessagesSnapshot(
 ): Promise<SnapshotMessage[]> {
   const messages = await chat.getMessages(chatId);
   const snapshot = messages.map((m) => shapeSnapshotMessage(m as ChatMessageDTO));
-  // Initial greeting message: expose the card greetings as swipes, numbered
-  // as in SillyTavern, so greeting-selection widgets can index into them, and
-  // persist that array so a later setChatMessage(swipe_id) validates against
-  // it. Stored swipes are replaced only when they are all card greetings (an
-  // earlier derivation); real alternatives are kept.
+  // Initial greeting message: widgets read the card greetings as its swipes,
+  // numbered as in SillyTavern, with the shown one as swipe_id. Served only,
+  // never saved: Lumiverse writes message text into the active swipe slot, so
+  // a saved list would be overwritten by the next greeting change. Stored
+  // swipes that are not all card greetings are real alternatives and kept.
   const first = snapshot[0];
   if (first && first.role !== 'user') {
     try {
@@ -203,22 +203,12 @@ export async function handleGetMessagesSnapshot(
       const known = card ? [card.first_mes ?? '', ...(card.alternate_greetings ?? [])] : [];
       const derived = first.swipes.length <= 1 || first.swipes.every((s) => greetingIndex(s, known) >= 0);
       if (greetings.length > 1 && derived) {
-        // Keep the active slot equal to the displayed content (prior edits).
+        // An edited greeting keeps its text in its slot.
         const shown = greetingIndex(first.message, greetings);
-        const activeIdx = shown >= 0 ? shown
-          : first.swipe_id >= 0 && first.swipe_id < greetings.length ? first.swipe_id : 0;
-        const aligned = greetings.slice();
-        aligned[activeIdx] = first.message;
-        const changed = activeIdx !== first.swipe_id || aligned.length !== first.swipes.length
-          || aligned.some((g, i) => g !== first.swipes[i]);
-        first.swipes = aligned;
+        const activeIdx = shown >= 0 ? shown : 0;
+        first.swipes = greetings.slice();
+        first.swipes[activeIdx] = first.message;
         first.swipe_id = activeIdx;
-        // updateMessage is not operator-scoped (owner derived from chatId).
-        // On failure the read still serves the derived set.
-        if (changed) {
-          await chat.updateMessage(chatId, (messages[0] as ChatMessageDTO).id, { swipes: aligned, swipe_id: activeIdx })
-            .catch((e: unknown) => log.warn('initial-message swipes persist failed (read serves derived):', e instanceof Error ? e.message : String(e)));
-        }
       }
     } catch (err) {
       log.warn('initial-message swipes derive failed:', err instanceof Error ? err.message : String(err));
