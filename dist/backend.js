@@ -5652,18 +5652,15 @@ function shapeSnapshotMessage(msg) {
 }
 async function fetchChatCharacter(messages, chatId, userId, chats, characters) {
   const msg0 = messages[0];
-  let charId = null;
   const fromExtra = msg0?.extra?.character_id ?? msg0?.extra?.greeting_character_id;
   if (typeof fromExtra === "string" && fromExtra.length > 0) {
-    charId = fromExtra;
-  } else {
-    const chatDto = await chats.get(chatId, userId);
-    if (chatDto && typeof chatDto.character_id === "string")
-      charId = chatDto.character_id;
+    const card = await cachedCard(fromExtra, userId, characters);
+    if (card)
+      return card;
   }
-  if (!charId)
-    return null;
-  return cachedCard(charId, userId, characters);
+  const chatDto = await chats.get(chatId, userId);
+  const charId = chatDto && typeof chatDto.character_id === "string" ? chatDto.character_id : null;
+  return charId ? cachedCard(charId, userId, characters) : null;
 }
 function greetingsOf(card) {
   if (!card)

@@ -409,3 +409,15 @@ test('handleGetMessagesSnapshot re-derives a stored set of card greetings in Sil
   expect(snap[0].swipe_id).toBe(1);
   expect(chatApi.updates.length).toBe(0);
 });
+
+test('a greeting id naming a missing card falls back to the chat character', async () => {
+  const chatApi = makeChatApi(makeMessages([{ content: 'g', swipes: [], extra: { greeting_character_id: 'gone' } }]));
+  const chats = { get: async () => ({ character_id: 'char-1' }) };
+  const characters = { get: async (id: string) => (id === 'char-1' ? { first_mes: 'g', alternate_greetings: ['a1'] } : null) };
+  const snap = await handleGetMessagesSnapshot(
+    'chat-1', 'user-1', chatApi.chat,
+    chats as unknown as import('lumiverse-spindle-types').SpindleAPI['chats'],
+    characters as unknown as import('lumiverse-spindle-types').SpindleAPI['characters'],
+  );
+  expect(snap[0].swipes).toEqual(['g', 'a1']);
+});

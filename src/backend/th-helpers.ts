@@ -130,18 +130,17 @@ async function fetchChatCharacter(
   characters: CharactersApi,
 ): Promise<CharacterDTO | null> {
   const msg0 = messages[0] as (ChatMessageDTO & { extra?: Record<string, unknown> }) | undefined;
-  let charId: string | null = null;
   const fromExtra = msg0?.extra?.character_id ?? msg0?.extra?.greeting_character_id;
   if (typeof fromExtra === 'string' && fromExtra.length > 0) {
-    charId = fromExtra;
-  } else {
-    // userId is required: chats/characters are operator-scoped (host injects
-    // userId as onFrontendMessage's 2nd arg).
-    const chatDto = await chats.get(chatId, userId);
-    if (chatDto && typeof chatDto.character_id === 'string') charId = chatDto.character_id;
+    const card = await cachedCard(fromExtra, userId, characters);
+    if (card) return card;
+    // The stored id can name a card that was deleted or imported again.
   }
-  if (!charId) return null;
-  return cachedCard(charId, userId, characters);
+  // userId is required: chats/characters are operator-scoped (host injects
+  // userId as onFrontendMessage's 2nd arg).
+  const chatDto = await chats.get(chatId, userId);
+  const charId = chatDto && typeof chatDto.character_id === 'string' ? chatDto.character_id : null;
+  return charId ? cachedCard(charId, userId, characters) : null;
 }
 
 function greetingsOf(card: CharacterDTO | null): string[] {
