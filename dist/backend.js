@@ -928,7 +928,8 @@ var VALID_MACRO_NAMES = [
   "input",
   "random",
   "roll",
-  "pick"
+  "pick",
+  "noop"
 ];
 var VALID_MACRO_RE = new RegExp(`^\\{\\{(?:${VALID_MACRO_NAMES.join("|")})(?:::|\\}\\})`);
 var NUL = String.fromCharCode(0);

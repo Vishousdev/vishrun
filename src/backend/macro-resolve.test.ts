@@ -1,5 +1,11 @@
 import { test, expect, mock } from 'bun:test';
-import { applyAndStripSetvars } from './macro-resolve';
+import { applyAndStripSetvars, maskInvalidMacros } from './macro-resolve';
+
+test('ST macros reach the engine, other {{...}} are masked', () => {
+  const { masked, masks } = maskInvalidMacros('data:image/webp;base64,AbC{{noop}}dEf {{user}} style={{a:1}}');
+  expect(masked.startsWith('data:image/webp;base64,AbC{{noop}}dEf {{user}} style=')).toBe(true);
+  expect(masks).toEqual(['{{a:1}}']);
+});
 import type { VarsApi } from './setvar-ops';
 
 interface Call { scope: 'local' | 'chat' | 'global'; args: unknown[] }
