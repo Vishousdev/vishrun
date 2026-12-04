@@ -2,6 +2,23 @@ import { test, expect } from 'bun:test';
 import { Window } from 'happy-dom';
 import { applyStAlias, clearStAlias, RENDER_MARK } from './st-dom-alias';
 
+test('st alias: rows get is_user / is_system like SillyTavern, and clear removes them', () => {
+  const doc = makeDoc();
+  const roles = [{ isUser: false, isSystem: false }, { isUser: true, isSystem: true }];
+  applyStAlias(doc, (i) => roles[i] ?? null);
+  expect(doc.querySelectorAll('#chat .mes[mesid][is_user="false"][is_system="false"]').length).toBe(1);
+  expect(doc.querySelector('.mes[mesid="1"]')?.getAttribute('is_user')).toBe('true');
+  expect(doc.querySelector('.mes[mesid="1"]')?.getAttribute('is_system')).toBe('true');
+  clearStAlias(doc);
+  expect(doc.querySelectorAll('[is_user], [is_system]').length).toBe(0);
+});
+
+test('st alias: rows without known messages get no role yet', () => {
+  const doc = makeDoc();
+  applyStAlias(doc, () => null);
+  expect(doc.querySelectorAll('[is_user]').length).toBe(0);
+});
+
 function makeDoc() {
   const doc = new Window().document as unknown as Document;
   doc.body.innerHTML = `

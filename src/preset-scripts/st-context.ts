@@ -1,6 +1,6 @@
 import { presetRpc } from './rpc';
 import { callGenericPopup, POPUP_RESULT, POPUP_TYPE } from './dialogs';
-import { addListener, deleteMessages, emit, refreshMessages, TAVERN_EVENTS, writeVars, type Listener, type RuntimeState } from './th-api';
+import { addListener, deleteMessages, emit, isStSystem, refreshMessages, TAVERN_EVENTS, writeVars, type Listener, type RuntimeState } from './th-api';
 import { updateMessageContent, type HostMessage } from '../lumiverse/host-api';
 import { resolveMacrosBatch } from '../core/macro-resolver';
 import { cardGreetings, greetingSwipes } from '../core/greetings';
@@ -26,7 +26,7 @@ export function toStChat(messages: HostMessage[], greetings: string[]): StMessag
   return messages.map((m, i) => ({
     name: m.name ?? '',
     is_user: m.is_user,
-    is_system: m.role === 'system' || m.hidden === true,
+    is_system: isStSystem(m),
     mes: m.content,
     ...greetingSwipes(i, m.is_user, m.content, greetings),
     extra: m.stExtra ? JSON.parse(JSON.stringify(m.stExtra)) : {},

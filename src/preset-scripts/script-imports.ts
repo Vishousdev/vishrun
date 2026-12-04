@@ -3,6 +3,7 @@
 // stand-in (see mvu-schema.ts), so neither is fetched from a CDN.
 
 const MVU_BUNDLE = /MagVarUpdate[^'"]*\/bundle\.js/;
+const MVU_BUNDLE_IMPORT = /^[ \t]*import\s*['"][^'"]*MagVarUpdate[^'"]*\/bundle\.js['"]\s*;?[ \t]*$/gm;
 const MVU_ZOD_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*\/mvu_zod\.js['"]\s*;?/g;
 
 function stripComments(code: string): string {
@@ -13,6 +14,12 @@ function stripComments(code: string): string {
 export function isMvuLoader(content: string): boolean {
   const code = stripComments(content).trim();
   return /^import\s*['"][^'"]+['"]\s*;?$/.test(code) && MVU_BUNDLE.test(code);
+}
+
+// Removes the MagVarUpdate bundle import from a script that also has its own
+// code, so the rest runs on Vishrun's MVU.
+export function stripMvuBundleImport(content: string): string {
+  return content.replace(MVU_BUNDLE_IMPORT, '');
 }
 
 export function rewriteMvuZodImport(content: string): string {

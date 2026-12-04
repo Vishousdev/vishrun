@@ -2,7 +2,8 @@ import type { CharacterDTO, ChatMessageDTO, SpindleAPI } from 'lumiverse-spindle
 import { api } from './common';
 import { cardGreetings, greetingIndex } from '../core/greetings';
 import { cachedCard } from './card-cache';
-import { computeVariablesSnapshot, emptyMvuData, type MvuData } from './mvu-parser';
+import { computeMessageStates, computeVariablesSnapshot, emptyMvuData, resolveActiveContent, type MvuData, type MvuStateChange } from './mvu-parser';
+import { extractCommands } from './mvu-commands';
 import { initvarFromEntries, type InitvarEntry } from './mvu-initvar';
 
 const LOG_PREFIX = '[vishrun:th-helpers]';
@@ -242,18 +243,46 @@ export async function handleGetVariablesSnapshot(
     // Prompt macros pass the context's message count, so a regenerated
     // reply does not see its own previous update.
     const messages = typeof messageCount === 'number' && messageCount >= 0 ? all.slice(0, messageCount) : all;
-    let card: CharacterDTO | null = null;
-    try {
-      card = await fetchChatCharacter(messages as ChatMessageDTO[], chatId, userId, chats, characters);
-    } catch (err) {
-      log.warn('character lookup failed:', err instanceof Error ? err.message : String(err));
-    }
-    const seed = await initvarSeedFor(card, userId);
-    return await computeVariablesSnapshot(messages, async () => greetingsOf(card), seed);
+    const { seed, greetings } = await replayContext(messages, chatId, userId, chats, characters);
+    return await computeVariablesSnapshot(messages, greetings, seed);
   } catch (err) {
     log.warn('getVariablesSnapshot failed:', err instanceof Error ? err.message : String(err));
     return emptyMvuData();
   }
+}
+
+// The lorebook seed and card greetings a replay of this chat needs.
+async function replayContext(
+  messages: unknown[], chatId: string, userId: string, chats: ChatsApi = api.chats, characters: CharactersApi = api.characters,
+): Promise<{ seed: Record<string, unknown> | undefined; greetings: () => Promise<string[]> }> {
+  let card: CharacterDTO | null = null;
+  try {
+    card = await fetchChatCharacter(messages as ChatMessageDTO[], chatId, userId, chats, characters);
+  } catch (err) {
+    log.warn('character lookup failed:', err instanceof Error ? err.message : String(err));
+  }
+  return { seed: await initvarSeedFor(card, userId), greetings: async () => greetingsOf(card) };
+}
+
+// MVU state per message for script runtimes (Mvu.getMvuData by message), and
+// for one reply its text and parsed commands, for the COMMAND_PARSED event.
+export interface MessageStates {
+  changes: MvuStateChange[];
+  count: number;
+  reply?: { content: string; commands: { type: string; args: string[]; full_match?: string; reason?: string }[] };
+}
+
+export async function handleGetMessageStates(chatId: string, userId: string, replyIndex?: number): Promise<MessageStates> {
+  const messages = await api.chat.getMessages(chatId);
+  const { seed, greetings } = await replayContext(messages, chatId, userId);
+  const changes = await computeMessageStates(messages, greetings, seed);
+  const out: MessageStates = { changes, count: messages.length };
+  const target = typeof replyIndex === 'number' ? messages[replyIndex] : undefined;
+  if (target) {
+    const content = resolveActiveContent(target);
+    out.reply = { content, commands: extractCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
+  }
+  return out;
 }
 
 export async function handleSetChatMessage(

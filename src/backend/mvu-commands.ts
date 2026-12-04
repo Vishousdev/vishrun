@@ -14,6 +14,9 @@ export interface MvuCommand {
   type: CommandType;
   args: string[];
   index: number;
+  // As MVU reports them to COMMAND_PARSED listeners.
+  full_match?: string;
+  reason?: string;
 }
 
 type Obj = Record<string, unknown>;
@@ -111,7 +114,10 @@ export function extractCommands(text: string): MvuCommand[] {
     const args = parseParameters(text.slice(open, close));
     const type = ALIASES[m[1]];
     const ok = type === 'add' ? args.length === 2 : type === 'remove' ? args.length >= 1 : args.length >= 2;
-    if (ok) out.push({ type, args, index: m.index });
+    if (ok) {
+      const reason = /^[ \t]*\/\/([^\r\n]*)/.exec(text.slice(close + 2))?.[1].trim() ?? '';
+      out.push({ type, args, index: m.index, full_match: text.slice(m.index, close + 2), reason });
+    }
     CMD_RE.lastIndex = close + 2;
   }
   return out;

@@ -42,13 +42,26 @@ async function characterOf(chatId: string, characterId: string | null | undefine
 // ST's setExtensionPrompt values per chat. position: 1 in chat at depth;
 // 0 and 2 (before the story) go above the chat history. role: 0 system,
 // 1 user, 2 assistant.
-interface ExtPrompt { value: string; position: number; depth: number; role: number }
+// injectedBy: the user whose injectPrompts call set it. Those live as long as
+// the page that set them, as in ST, so a new script runtime clears them.
+interface ExtPrompt { value: string; position: number; depth: number; role: number; injectedBy?: string }
 const extPrompts = new Map<string, Map<string, ExtPrompt>>();
 
 export function setExtensionPrompt(chatId: string, key: string, p: ExtPrompt): void {
   let chat = extPrompts.get(chatId);
   if (!chat) extPrompts.set(chatId, (chat = new Map()));
   if (p.value.trim() && p.position >= 0) chat.set(key, p); else chat.delete(key);
+}
+
+export function extensionPromptsOf(chatId: string): ReadonlyMap<string, ExtPrompt> {
+  return extPrompts.get(chatId) ?? new Map();
+}
+
+export function clearInjectedPrompts(userId: string): void {
+  for (const [chatId, chat] of extPrompts) {
+    for (const [key, p] of chat) if (p.injectedBy === userId) chat.delete(key);
+    if (chat.size === 0) extPrompts.delete(chatId);
+  }
 }
 
 const EXT_ROLES = ['system', 'user', 'assistant'] as const;
@@ -71,7 +84,7 @@ export function installStPrompt(): void {
       const dp = characterId ? depthPromptOf(await cardOf(characterId, ctx.userId)) : null;
       const text = characterId ? await noteText(dp, ctx.chatId, characterId, ctx.userId) : '';
       if (dp && text) inserts.push({ note: { role: dp.role, content: text }, depth: dp.depth, name: "Character's Note" });
-      for (const [key, p] of extPrompts.get(ctx.chatId) ?? []) {
+      for (const [key, p] of extensionPromptsOf(ctx.chatId)) {
         inserts.push({ note: { role: EXT_ROLES[p.role] ?? 'system', content: p.value }, depth: p.position === 1 ? p.depth : Infinity, name: key });
       }
       let out = messages;

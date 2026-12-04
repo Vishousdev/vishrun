@@ -5150,8 +5150,10 @@ function extractCommands(text) {
     const args = parseParameters(text.slice(open, close));
     const type = ALIASES[m[1]];
     const ok = type === "add" ? args.length === 2 : type === "remove" ? args.length >= 1 : args.length >= 2;
-    if (ok)
-      out.push({ type, args, index: m.index });
+    if (ok) {
+      const reason = /^[ \t]*\/\/([^\r\n]*)/.exec(text.slice(close + 2))?.[1].trim() ?? "";
+      out.push({ type, args, index: m.index, full_match: text.slice(m.index, close + 2), reason });
+    }
     CMD_RE.lastIndex = close + 2;
   }
   return out;
@@ -5492,6 +5494,11 @@ function emptyMvuData() {
 }
 
 // src/backend/mvu-parser.ts
+function savedMvuOf(msg) {
+  const own = msg.metadata?.vishrun;
+  const saved = own?.mvu?.[String(typeof msg.swipe_id === "number" ? msg.swipe_id : 0)];
+  return saved && typeof saved === "object" && !Array.isArray(saved) && typeof saved.stat_data === "object" ? saved : null;
+}
 function resolveActiveContent(msg) {
   const swipes = msg.swipes;
   const swipeId = typeof msg.swipe_id === "number" ? msg.swipe_id : 0;
@@ -5536,18 +5543,44 @@ function applyMessage(state, content, messageId = null) {
   const init = extractInitvar(content);
   if (init)
     state.stat_data = init;
-  for (const cmd of extractCommands(content)) {
+  const commands = extractCommands(content);
+  for (const cmd of commands) {
     const r = applyCommand(state.stat_data, cmd);
     if (!r.ok && VSH_VISHRUN_DIAG) {
       console.log("[vishrun:mvu-parser] command skipped", JSON.stringify({ messageId, type: cmd.type, args: cmd.args, reason: r.reason }));
     }
   }
+  return init !== null || commands.length > 0;
 }
 async function computeVariablesSnapshot(messages, recoveryFetcher, seed) {
-  const state = { stat_data: structuredClone(seed ?? {}) };
-  for (const msg of messages) {
+  return replay(messages, recoveryFetcher, seed);
+}
+async function computeMessageStates(messages, recoveryFetcher, seed) {
+  const changes = [];
+  let last = "";
+  await replay(messages, recoveryFetcher, seed, (index, state, touched) => {
+    if (!touched && changes.length > 0)
+      return;
+    const json = JSON.stringify(state);
+    if (json === last)
+      return;
+    last = json;
+    changes.push({ index, data: JSON.parse(json) });
+  });
+  return changes;
+}
+async function replay(messages, recoveryFetcher, seed, after) {
+  let state = { stat_data: structuredClone(seed ?? {}) };
+  for (let i = 0;i < messages.length; i++) {
+    const msg = messages[i];
     if (!msg)
       continue;
+    const saved = savedMvuOf(msg);
+    if (saved) {
+      state = structuredClone(saved);
+      after?.(i, state, true);
+      continue;
+    }
     let content = resolveActiveContent(msg);
     if (content.length === 0)
       continue;
@@ -5563,7 +5596,8 @@ async function computeVariablesSnapshot(messages, recoveryFetcher, seed) {
       if (match)
         content = match;
     }
-    applyMessage(state, content, typeof msg.id === "string" ? msg.id : null);
+    const touched = applyMessage(state, content, typeof msg.id === "string" ? msg.id : null);
+    after?.(i, state, touched);
   }
   return state;
 }
@@ -5687,18 +5721,33 @@ async function handleGetVariablesSnapshot(chatId, userId, chat = api.chat, chats
   try {
     const all = await chat.getMessages(chatId);
     const messages = typeof messageCount === "number" && messageCount >= 0 ? all.slice(0, messageCount) : all;
-    let card = null;
-    try {
-      card = await fetchChatCharacter(messages, chatId, userId, chats, characters);
-    } catch (err) {
-      log.warn("character lookup failed:", err instanceof Error ? err.message : String(err));
-    }
-    const seed = await initvarSeedFor(card, userId);
-    return await computeVariablesSnapshot(messages, async () => greetingsOf(card), seed);
+    const { seed, greetings } = await replayContext(messages, chatId, userId, chats, characters);
+    return await computeVariablesSnapshot(messages, greetings, seed);
   } catch (err) {
     log.warn("getVariablesSnapshot failed:", err instanceof Error ? err.message : String(err));
     return emptyMvuData();
   }
+}
+async function replayContext(messages, chatId, userId, chats = api.chats, characters = api.characters) {
+  let card = null;
+  try {
+    card = await fetchChatCharacter(messages, chatId, userId, chats, characters);
+  } catch (err) {
+    log.warn("character lookup failed:", err instanceof Error ? err.message : String(err));
+  }
+  return { seed: await initvarSeedFor(card, userId), greetings: async () => greetingsOf(card) };
+}
+async function handleGetMessageStates(chatId, userId, replyIndex) {
+  const messages = await api.chat.getMessages(chatId);
+  const { seed, greetings } = await replayContext(messages, chatId, userId);
+  const changes = await computeMessageStates(messages, greetings, seed);
+  const out = { changes, count: messages.length };
+  const target = typeof replyIndex === "number" ? messages[replyIndex] : undefined;
+  if (target) {
+    const content = resolveActiveContent(target);
+    out.reply = { content, commands: extractCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
+  }
+  return out;
 }
 async function handleSetChatMessage(body, chatId, currentMessageIndex, chat = api.chat) {
   const fieldValues = body.fieldValues ?? {};
@@ -6196,6 +6245,18 @@ function setExtensionPrompt(chatId, key, p) {
   else
     chat.delete(key);
 }
+function extensionPromptsOf(chatId) {
+  return extPrompts.get(chatId) ?? new Map;
+}
+function clearInjectedPrompts(userId) {
+  for (const [chatId, chat] of extPrompts) {
+    for (const [key, p] of chat)
+      if (p.injectedBy === userId)
+        chat.delete(key);
+    if (chat.size === 0)
+      extPrompts.delete(chatId);
+  }
+}
 var EXT_ROLES = ["system", "user", "assistant"];
 function insertAtDepth(messages, note, depth) {
   const history = messages.map((m, i) => m.__isChatHistory ? i : -1).filter((i) => i >= 0);
@@ -6213,7 +6274,7 @@ function installStPrompt() {
       const text = characterId ? await noteText(dp, ctx.chatId, characterId, ctx.userId) : "";
       if (dp && text)
         inserts.push({ note: { role: dp.role, content: text }, depth: dp.depth, name: "Character's Note" });
-      for (const [key, p] of extPrompts.get(ctx.chatId) ?? []) {
+      for (const [key, p] of extensionPromptsOf(ctx.chatId)) {
         inserts.push({ note: { role: EXT_ROLES[p.role] ?? "system", content: p.value }, depth: p.position === 1 ? p.depth : Infinity, name: key });
       }
       let out = messages;
@@ -6253,6 +6314,66 @@ function installStPrompt() {
   } catch (e) {
     console.warn("[vishrun] ST lorebook matching needs the generation permission", e);
   }
+}
+
+// src/core/keyed-queue.ts
+function createKeyedQueue() {
+  const tails = new Map;
+  return function run(key, task) {
+    const result = (tails.get(key) ?? Promise.resolve()).then(task, task);
+    const tail = result.catch(() => {
+      return;
+    });
+    tails.set(key, tail);
+    tail.then(() => {
+      if (tails.get(key) === tail)
+        tails.delete(key);
+    });
+    return result;
+  };
+}
+
+// src/core/swipe-keys.ts
+function shiftSwipeKeys(bySwipe, deleted) {
+  const out = {};
+  for (const [k, v] of Object.entries(bySwipe)) {
+    const i = Number(k);
+    if (!Number.isInteger(i) || i < 0 || i === deleted)
+      continue;
+    out[String(i > deleted ? i - 1 : i)] = v;
+  }
+  return out;
+}
+
+// src/backend/own-meta.ts
+var isObj2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var queue = createKeyedQueue();
+function updateOwnEntries(chatId, changes) {
+  return queue(chatId, async () => {
+    if (changes.length === 0)
+      return;
+    const messages = await api.chat.getMessages(chatId, { light: true, includeExtra: false, ownMetadataOnly: true });
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    for (const [messageId, change] of changes) {
+      const msg = byId.get(messageId);
+      if (!msg)
+        continue;
+      const own = msg.metadata?.vishrun;
+      const next = change(isObj2(own) ? { ...own } : {}, typeof msg.swipe_id === "number" ? msg.swipe_id : 0);
+      if (next)
+        await api.chat.updateMessage(chatId, messageId, { ownMetadata: Object.keys(next).length ? next : null });
+    }
+  });
+}
+function saveMvuData(chatId, messageId, data) {
+  return updateOwnEntries(chatId, [[messageId, (e, swipeId) => ({ ...e, mvu: { ...isObj2(e.mvu) ? e.mvu : {}, [String(swipeId)]: data } })]]);
+}
+function installSavedSwipeShift() {
+  api.on("MESSAGE_SWIPED", (p) => {
+    if (p.action !== "deleted" || typeof p.swipeId !== "number" || !p.message?.id)
+      return;
+    updateOwnEntries(p.chatId, [[p.message.id, (e) => isObj2(e.mvu) ? { ...e, mvu: shiftSwipeKeys(e.mvu, p.swipeId) } : null]]).catch((err) => console.warn("[vishrun] saved values after swipe delete", err));
+  });
 }
 
 // src/backend/preset-scripts.ts
@@ -6690,12 +6811,18 @@ async function handle(op, args, userId) {
       if (!chatId)
         return false;
       const items = Array.isArray(args.items) ? args.items : [];
-      for (const it of items) {
-        if (typeof it.id !== "string")
-          continue;
-        const patch = { ownMetadata: { st_extra: it.extra ?? {} } };
-        await api.chat.updateMessage(chatId, it.id, patch);
-      }
+      await updateOwnEntries(chatId, items.filter((it) => typeof it.id === "string").map((it) => [it.id, (e) => ({ ...e, st_extra: it.extra ?? {} })]));
+      return true;
+    }
+    case "mvu_states": {
+      if (!chatId)
+        return null;
+      return handleGetMessageStates(chatId, userId, typeof args.replyIndex === "number" ? args.replyIndex : undefined);
+    }
+    case "mvu_replace": {
+      if (!chatId || typeof args.messageId !== "string" || !args.data || typeof args.data !== "object")
+        return false;
+      await saveMvuData(chatId, args.messageId, args.data);
       return true;
     }
     case "file_start": {
@@ -6738,8 +6865,13 @@ async function handle(op, args, userId) {
         value: String(args.value ?? ""),
         position: Number(args.position ?? 1),
         depth: Number(args.depth ?? 0),
-        role: Number(args.role ?? 0)
+        role: Number(args.role ?? 0),
+        ...args.injected === true ? { injectedBy: userId } : {}
       });
+      return true;
+    }
+    case "inject_clear": {
+      clearInjectedPrompts(userId);
       return true;
     }
     case "toast": {
@@ -6780,6 +6912,7 @@ installHostReadHandler();
 installMvuMacros();
 installPresetScriptsHandler();
 installStPrompt();
+installSavedSwipeShift();
 function setup() {}
 export {
   setup
