@@ -46,13 +46,14 @@ const VALID_MACRO_NAMES = [
   'newline', 'input', 'random',
   'roll',
   'pick',
+  'noop',
 ];
 const VALID_MACRO_RE = new RegExp(`^\\{\\{(?:${VALID_MACRO_NAMES.join('|')})(?:::|\\}\\})`);
 
 const NUL = String.fromCharCode(0);
 const SENTINEL_RE = new RegExp(`${NUL}VSHMSK(\\d+)${NUL}`, 'g');
 
-function maskInvalidMacros(template: string): { masked: string; masks: string[] } {
+export function maskInvalidMacros(template: string): { masked: string; masks: string[] } {
   const masks: string[] = [];
   const masked = template.split(NUL).join('').replace(/\{\{[^{}]+\}\}/g, (match) => {
     if (VALID_MACRO_RE.test(match)) return match; // real macro — let the engine handle it

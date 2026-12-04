@@ -515,6 +515,7 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
     }
   };
   const localMacros = (text: string) => text
+    .replace(/\{\{noop\}\}/gi, '')
     .replace(/\{\{lastMessageId\}\}/gi, String(lastMessageId()))
     .replace(/\{\{charAvatarPath\}\}/gi, charAvatar())
     .replace(/\{\{userAvatarPath\}\}/gi, userAvatar());

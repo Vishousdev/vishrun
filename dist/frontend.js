@@ -3397,7 +3397,7 @@ function buildThApi(state, script, win) {
       return "";
     }
   };
-  const localMacros = (text) => text.replace(/\{\{lastMessageId\}\}/gi, String(lastMessageId())).replace(/\{\{charAvatarPath\}\}/gi, charAvatar()).replace(/\{\{userAvatarPath\}\}/gi, userAvatar());
+  const localMacros = (text) => text.replace(/\{\{noop\}\}/gi, "").replace(/\{\{lastMessageId\}\}/gi, String(lastMessageId())).replace(/\{\{charAvatarPath\}\}/gi, charAvatar()).replace(/\{\{userAvatarPath\}\}/gi, userAvatar());
   const resolveMacros = async (text) => {
     const local = localMacros(text);
     const chatId = ctx.getActiveChat().chatId;
