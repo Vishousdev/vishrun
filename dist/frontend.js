@@ -1995,6 +1995,13 @@ var TEXT_SELECTORS = ['[class*="_prose_"]', '[class*="_content_"]'];
 var BLOCK_SELECTOR = '[class*="_bubble_"]';
 var MARK = "data-vishrun-st-alias";
 var ROLE_ATTRS = ["is_user", "is_system"];
+function stChatRect() {
+  const list = this.closest('[data-component="MessageList"]');
+  const r = list ? list.getBoundingClientRect() : Object.getPrototypeOf(this).getBoundingClientRect.call(this);
+  const input = this.ownerDocument.querySelector('[data-component="InputArea"]');
+  const bottom = input ? Math.min(r.bottom, input.getBoundingClientRect().top) : r.bottom;
+  return new this.ownerDocument.defaultView.DOMRect(r.left, r.top, r.width, Math.max(0, bottom - r.top));
+}
 var PRE_MARK = "data-vishrun-st-pre";
 var RENDER_MARK = "data-vishrun-st-render";
 var renders = 0;
@@ -2031,6 +2038,7 @@ function applyStAlias(doc = document, roleOf) {
   if (list && !list.id && !doc.getElementById("chat")) {
     list.id = "chat";
     list.setAttribute(MARK, "");
+    Object.defineProperty(list, "getBoundingClientRect", { value: stChatRect, configurable: true });
   }
   const column = list?.parentElement?.parentElement;
   if (column && !column.id && !doc.getElementById("sheld")) {
@@ -2073,6 +2081,7 @@ function clearStAlias(doc = document) {
   for (const el of doc.querySelectorAll(`[${MARK}]`)) {
     el.removeAttribute("id");
     el.removeAttribute(MARK);
+    delete el.getBoundingClientRect;
   }
   for (const row of doc.querySelectorAll(`${ROW_SELECTOR}.mes`)) {
     row.classList.remove("mes");
