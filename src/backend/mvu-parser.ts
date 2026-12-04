@@ -1,7 +1,11 @@
 // MVU variable state as a pure function of chat content: every read replays
 // the chat in order, on each message's active swipe. Per message, <initvar>
 // blocks replace stat_data, then the update commands apply on top, as MVU
-// does for the greeting and each reply. Nothing is persisted.
+// does for the greeting and each reply. Values saved on a message's swipe
+// (Mvu.replaceMvuData, kept in Vishrun's message metadata) replace the result
+// for that message and later messages build on them, as in ST. They also win
+// over a later hand edit of that message's commands, as in MVU until its
+// "reprocess variables" is used.
 
 import { applyCommand, extractCommands } from './mvu-commands';
 import { mergeInitvar, parseString } from './mvu-initvar';
@@ -20,6 +24,15 @@ export interface ChatMessageContent {
   id?: string;
   index_in_chat?: number;
   extra?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+// Saved values per swipe index, in this extension's message metadata.
+export function savedMvuOf(msg: ChatMessageContent): MvuData | null {
+  const own = msg.metadata?.vishrun as { mvu?: Record<string, unknown> } | undefined;
+  const saved = own?.mvu?.[String(typeof msg.swipe_id === 'number' ? msg.swipe_id : 0)];
+  return saved && typeof saved === 'object' && !Array.isArray(saved) && typeof (saved as MvuData).stat_data === 'object'
+    ? saved as MvuData : null;
 }
 
 // Lazy fetcher of the card's greetings ([first_mes, ...alternate_greetings]).
@@ -75,16 +88,19 @@ function hashStripped(s: string): number {
   return fnv1a(s.replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi, ''));
 }
 
-// Applies one message's variable markup to `state` in place.
-export function applyMessage(state: MvuData, content: string, messageId: string | null = null): void {
+// Applies one message's variable markup to `state` in place. False when the
+// message has none.
+export function applyMessage(state: MvuData, content: string, messageId: string | null = null): boolean {
   const init = extractInitvar(content);
   if (init) state.stat_data = init;
-  for (const cmd of extractCommands(content)) {
+  const commands = extractCommands(content);
+  for (const cmd of commands) {
     const r = applyCommand(state.stat_data, cmd);
     if (!r.ok && VSH_VISHRUN_DIAG) {
       console.log('[vishrun:mvu-parser] command skipped', JSON.stringify({ messageId, type: cmd.type, args: cmd.args, reason: r.reason }));
     }
   }
+  return init !== null || commands.length > 0;
 }
 
 // seed: lorebook [initvar] data; a greeting <initvar> replaces it, as in MVU.
@@ -95,9 +111,48 @@ export async function computeVariablesSnapshot(
   recoveryFetcher?: CardGreetingFetcher,
   seed?: Record<string, unknown>,
 ): Promise<MvuData> {
-  const state: MvuData = { stat_data: structuredClone(seed ?? {}) };
-  for (const msg of messages) {
+  return replay(messages, recoveryFetcher, seed);
+}
+
+// One entry for the first message, then one per message whose state differs
+// from the message before it; the state at message i is the last entry with
+// index <= i. The first entry carries the lorebook seed, as MVU stores it on
+// the greeting.
+export interface MvuStateChange { index: number; data: MvuData }
+
+export async function computeMessageStates(
+  messages: ChatMessageContent[],
+  recoveryFetcher?: CardGreetingFetcher,
+  seed?: Record<string, unknown>,
+): Promise<MvuStateChange[]> {
+  const changes: MvuStateChange[] = [];
+  let last = '';
+  await replay(messages, recoveryFetcher, seed, (index, state, touched) => {
+    if (!touched && changes.length > 0) return;
+    const json = JSON.stringify(state);
+    if (json === last) return;
+    last = json;
+    changes.push({ index, data: JSON.parse(json) });
+  });
+  return changes;
+}
+
+async function replay(
+  messages: ChatMessageContent[],
+  recoveryFetcher?: CardGreetingFetcher,
+  seed?: Record<string, unknown>,
+  after?: (index: number, state: MvuData, touched: boolean) => void,
+): Promise<MvuData> {
+  let state: MvuData = { stat_data: structuredClone(seed ?? {}) };
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
     if (!msg) continue;
+    const saved = savedMvuOf(msg);
+    if (saved) {
+      state = structuredClone(saved);
+      after?.(i, state, true);
+      continue;
+    }
     let content = resolveActiveContent(msg);
     if (content.length === 0) continue;
     if (msg.index_in_chat === 0 && recoveryFetcher && !/<updatevariable>|<initvar>/i.test(content)) {
@@ -111,7 +166,8 @@ export async function computeVariablesSnapshot(
       const match = candidates.find((c) => typeof c === 'string' && /<updatevariable>|<initvar>/i.test(c) && hashStripped(c) === target);
       if (match) content = match;
     }
-    applyMessage(state, content, typeof msg.id === 'string' ? msg.id : null);
+    const touched = applyMessage(state, content, typeof msg.id === 'string' ? msg.id : null);
+    after?.(i, state, touched);
   }
   return state;
 }

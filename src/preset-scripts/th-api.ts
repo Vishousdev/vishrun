@@ -13,6 +13,10 @@ import { planRegexReplace, toTavernRegex, type HostRegexRow } from './regex-form
 import { resolveMacrosBatch } from '../core/macro-resolver';
 import { cardGreetings, greetingSwipes } from '../core/greetings';
 import { getActiveCard } from '../state/active-card';
+import { createMvuHelpers, MVU_EVENTS } from '../render/mvu-shim';
+import { messageIndex, mvuAt, type MvuStateChange } from './mvu-states';
+import type { MvuData } from '../core/mvu-data';
+import type { MessageStates } from '../backend/th-helpers';
 
 // JS-Slash-Runner globals for preset and character scripts. Sync getters (getVariables,
 // getPreset, getLastMessageId) read caches that the runtime keeps fresh.
@@ -43,6 +47,10 @@ export const TAVERN_EVENTS: Record<string, string> = {
   GENERATION_STOPPED: 'generation_stopped',
   STREAM_TOKEN_RECEIVED: 'stream_token_received',
   WORLD_INFO_ACTIVATED: 'world_info_activated',
+  MESSAGE_SWIPE_DELETED: 'message_swipe_deleted',
+  MORE_MESSAGES_LOADED: 'more_messages_loaded',
+  CHAT_CREATED: 'chat_created',
+  CHAT_DELETED: 'chat_deleted',
 };
 
 export interface PresetBlock {
@@ -91,6 +99,10 @@ export interface RuntimeState {
   userName: string;
   /** The SillyTavern global, shared by the scripts and the page. */
   st: Record<string, unknown> | null;
+  /** MVU state per message (see mvu-states); loaded resolves after the first read, seq numbers the reads. */
+  mvu: { changes: MvuStateChange[]; loaded: Promise<void>; markLoaded(): void; seq: number };
+  /** injectPrompts ids still in effect, with the chat they were set in. */
+  injected: Map<string, string>;
   setButtons(scriptId: string, buttons: ScriptButton[]): void;
   getButtons(scriptId: string): ScriptButton[];
 }
@@ -175,6 +187,72 @@ export async function refreshRegexes(state: RuntimeState): Promise<void> {
   state.regexes = await presetRpc<RuntimeState['regexes']>(state.ctx, 'regex_rows', { chatId });
 }
 
+export function newMvuCache(): RuntimeState['mvu'] {
+  let markLoaded = () => {};
+  const loaded = new Promise<void>((r) => { markLoaded = r; });
+  return { changes: [], loaded, markLoaded, seq: 0 };
+}
+
+// ST's is_system: system messages and messages hidden from the prompt.
+export function isStSystem(m: Pick<HostMessage, 'role' | 'hidden'>): boolean {
+  return m.role === 'system' || m.hidden === true;
+}
+
+// Per-message MVU state from the backend replay; with replyIndex, also that
+// reply's text and parsed commands.
+export async function refreshMvu(state: RuntimeState, replyIndex?: number): Promise<MessageStates | null> {
+  const chatId = state.ctx.getActiveChat().chatId;
+  const seq = ++state.mvu.seq;
+  const r = chatId ? await presetRpc<MessageStates | null>(state.ctx, 'mvu_states', { chatId, replyIndex }).catch(() => null) : null;
+  // Reads can overlap; an older answer must not replace a newer one.
+  if (seq === state.mvu.seq) state.mvu.changes = r?.changes ?? [];
+  state.mvu.markLoaded();
+  return r;
+}
+
+const MVU_COMMAND_TYPES: Record<string, string> = { remove: 'delete' };
+
+// What MVU does after a reply: STARTED and COMMAND_PARSED with the values
+// before the reply, then the same object updated, then UPDATE_ENDED. Changes
+// listeners make to it are saved on the reply, as MVU saves them.
+export async function mvuAfterReply(state: RuntimeState, index: number): Promise<void> {
+  const r = await refreshMvu(state, index);
+  if (!r?.reply || r.reply.commands.length === 0) return;
+  const after = mvuAt(state.mvu.changes, index);
+  if (!after) return;
+  const before = mvuAt(state.mvu.changes, index - 1) ?? { stat_data: {} };
+  const variables: MvuData = structuredClone(before);
+  const commands = r.reply.commands.map((c) => ({ ...c, type: MVU_COMMAND_TYPES[c.type] ?? c.type }));
+  emit(state, MVU_EVENTS.VARIABLE_UPDATE_STARTED, variables);
+  emit(state, MVU_EVENTS.COMMAND_PARSED, variables, commands, r.reply.content);
+  for (const k of Object.keys(variables)) delete variables[k];
+  Object.assign(variables, structuredClone(after));
+  emit(state, MVU_EVENTS.VARIABLE_UPDATE_ENDED, variables, before);
+  emit(state, MVU_EVENTS.BEFORE_MESSAGE_UPDATE, { variables, message_content: r.reply.content });
+  if (JSON.stringify(variables) === JSON.stringify(after)) return;
+  await saveMvu(state, index, variables);
+}
+
+async function saveMvu(state: RuntimeState, index: number, data: MvuData): Promise<void> {
+  const chatId = state.ctx.getActiveChat().chatId;
+  const messageId = state.messages[index]?.id;
+  if (!chatId || !messageId) return;
+  await presetRpc(state.ctx, 'mvu_replace', { chatId, messageId, data: JSON.parse(JSON.stringify(data)) })
+    .catch((e) => console.warn('[vishrun] MVU save', e));
+  await refreshMvu(state);
+}
+
+// Removes injectPrompts entries, from the chat each was set in.
+export function uninjectPrompts(state: RuntimeState, ids?: string[]): void {
+  for (const id of ids ?? [...state.injected.keys()]) {
+    const chatId = state.injected.get(id);
+    if (chatId === undefined) continue;
+    state.injected.delete(id);
+    void presetRpc(state.ctx, 'ext_prompt', { chatId, key: id, value: '', position: -1, depth: 0, role: 0 })
+      .catch((e) => console.warn('[vishrun] uninjectPrompts', e));
+  }
+}
+
 export async function refreshMessages(state: RuntimeState): Promise<void> {
   const chatId = state.ctx.getActiveChat().chatId;
   state.messages = chatId ? await hostChatMessages(chatId).catch(() => []) : [];
@@ -232,7 +310,55 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
     if (type === 'script') return readScriptVars();
     if (type === 'chat') return state.vars.chat;
     if (type === 'character') return state.vars.character;
+    if (type === 'message') {
+      const i = msgIndex(opt);
+      return i === null ? {} : mvuAt(state.mvu.changes, i) ?? {};
+    }
     return {};
+  };
+
+  // JSR message variables are MVU's per-message data here.
+  function msgIndex(opt: unknown): number | null {
+    let latest = state.messages.length - 1;
+    while (latest >= 0 && isStSystem(state.messages[latest])) latest--;
+    return messageIndex(isPlainObject(opt) ? opt.message_id : undefined, state.messages.length, latest);
+  }
+
+  const writeMessageVars = async (vars: Record<string, unknown>, opt: unknown): Promise<void> => {
+    const i = msgIndex(opt);
+    if (i === null) throw new Error(`message_id '${String(isPlainObject(opt) ? opt.message_id : '')}' is out of range`);
+    await saveMvu(state, i, JSON.parse(JSON.stringify(vars)) as MvuData);
+  };
+
+  const mvu = createMvuHelpers({
+    variablesSnapshot: { stat_data: {} },
+    read: (opt) => clone(getVars({ type: 'message', ...(opt ?? {}) })) as MvuData,
+    write: (data, opt) => writeMessageVars(data, opt),
+  }).Mvu;
+
+  // JSR's injectPrompts: setExtensionPrompt per prompt. filter cannot reach
+  // the backend; prompts are dropped on chat change instead, which is what
+  // cards use it for.
+  const injectPrompts = (prompts: unknown, opts?: unknown) => {
+    const chatId = ctx.getActiveChat().chatId;
+    const list = Array.isArray(prompts) ? prompts.filter(isPlainObject) : [];
+    const ids = list.map((p) => String(p.id ?? ''));
+    if (chatId) {
+      for (const p of list) {
+        const id = String(p.id ?? '');
+        const role = ({ system: 0, user: 1, assistant: 2 } as Record<string, number>)[String(p.role ?? 'system')] ?? 0;
+        state.injected.set(id, chatId);
+        void presetRpc(ctx, 'ext_prompt', {
+          chatId, key: id, value: String(p.content ?? ''), position: p.position === 'none' ? -1 : 1, depth: Number(p.depth ?? 0) || 0, role, injected: true,
+        }).catch((e) => console.warn('[vishrun] injectPrompts', e));
+      }
+    }
+    const uninject = () => uninjectPrompts(state, ids);
+    if (isPlainObject(opts) && opts.once === true) {
+      addListener(state, TAVERN_EVENTS.GENERATION_ENDED, uninject, true);
+      addListener(state, TAVERN_EVENTS.GENERATION_STOPPED, uninject, true);
+    }
+    return { uninject };
   };
 
   const setVars = (vars: Record<string, unknown>, opt?: unknown): void => {
@@ -240,6 +366,10 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
     const copy = JSON.parse(JSON.stringify(vars ?? {}));
     if (type === 'script') {
       try { localStorage.setItem(scriptVarsKey, JSON.stringify(copy)); } catch { /* quota */ }
+      return;
+    }
+    if (type === 'message') {
+      void writeMessageVars(copy, opt).catch((e) => console.warn('[vishrun] message variables', e));
       return;
     }
     if (type !== 'global' && type !== 'chat' && type !== 'character') return;
@@ -607,7 +737,10 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
     tavern_events: { ...TAVERN_EVENTS },
     iframe_events: {},
     errorCatched: (fn: unknown) => fn,
-    waitGlobalInitialized: async () => undefined,
+    waitGlobalInitialized: async (name: unknown) => { if (name === 'Mvu') await state.mvu.loaded; },
+    Mvu: mvu,
+    injectPrompts,
+    uninjectPrompts: (ids: unknown) => uninjectPrompts(state, Array.isArray(ids) ? ids.map(String) : []),
     // JSR's version is synchronous, so only macros known locally resolve here.
     substitudeMacros: (text: unknown) => localMacros(String(text ?? ''))
       .replace(/\{\{char\}\}/gi, typeof state.character?.name === 'string' ? state.character.name : '{{char}}'),

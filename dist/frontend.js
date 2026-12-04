@@ -1994,6 +1994,7 @@ var ROW_SELECTOR = "[data-message-id][data-message-index]";
 var TEXT_SELECTORS = ['[class*="_prose_"]', '[class*="_content_"]'];
 var BLOCK_SELECTOR = '[class*="_bubble_"]';
 var MARK = "data-vishrun-st-alias";
+var ROLE_ATTRS = ["is_user", "is_system"];
 var PRE_MARK = "data-vishrun-st-pre";
 var RENDER_MARK = "data-vishrun-st-render";
 var renders = 0;
@@ -2010,10 +2011,19 @@ function wrapFencedCode(text) {
   }
   return wrapped;
 }
+function setRowRole(row, role) {
+  if (!role)
+    return;
+  const values = [String(role.isUser), String(role.isSystem)];
+  ROLE_ATTRS.forEach((name, i) => {
+    if (row.getAttribute(name) !== values[i])
+      row.setAttribute(name, values[i]);
+  });
+}
 function isTopRow(el) {
   return !el.parentElement?.closest(ROW_SELECTOR);
 }
-function applyStAlias(doc = document) {
+function applyStAlias(doc = document, roleOf) {
   const rows = [...doc.querySelectorAll(ROW_SELECTOR)].filter(isTopRow);
   if (rows.length === 0)
     return rows;
@@ -2033,6 +2043,8 @@ function applyStAlias(doc = document) {
     const idx = row.getAttribute("data-message-index") ?? "";
     if (row.getAttribute("mesid") !== idx)
       row.setAttribute("mesid", idx);
+    if (roleOf)
+      setRowRole(row, roleOf(Number(idx)));
     let text = null;
     for (const sel of TEXT_SELECTORS) {
       text = row.querySelector(sel);
@@ -2065,6 +2077,8 @@ function clearStAlias(doc = document) {
   for (const row of doc.querySelectorAll(`${ROW_SELECTOR}.mes`)) {
     row.classList.remove("mes");
     row.removeAttribute("mesid");
+    for (const name of ROLE_ATTRS)
+      row.removeAttribute(name);
     row.removeAttribute(RENDER_MARK);
   }
   for (const el of doc.querySelectorAll(".mes_text, .mes_block"))
@@ -2072,7 +2086,7 @@ function clearStAlias(doc = document) {
   for (const pre of doc.querySelectorAll(`pre[${PRE_MARK}]`))
     pre.replaceWith(...pre.childNodes);
 }
-function watchStAlias(doc = document, onRows) {
+function watchStAlias(doc = document, onRows, roleOf) {
   let scheduled = false;
   let timer;
   const run = () => {
@@ -2080,7 +2094,7 @@ function watchStAlias(doc = document, onRows) {
       return;
     scheduled = false;
     clearTimeout(timer);
-    const rows = applyStAlias(doc);
+    const rows = applyStAlias(doc, roleOf);
     if (onRows && rows.length)
       onRows(rows);
   };
@@ -2278,6 +2292,7 @@ function trackPageNodes(doc = document) {
 
 // src/preset-scripts/script-imports.ts
 var MVU_BUNDLE = /MagVarUpdate[^'"]*\/bundle\.js/;
+var MVU_BUNDLE_IMPORT = /^[ \t]*import\s*['"][^'"]*MagVarUpdate[^'"]*\/bundle\.js['"]\s*;?[ \t]*$/gm;
 var MVU_ZOD_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"][^'"]*\/mvu_zod\.js['"]\s*;?/g;
 function stripComments(code) {
   return code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -2286,8 +2301,17 @@ function isMvuLoader(content) {
   const code = stripComments(content).trim();
   return /^import\s*['"][^'"]+['"]\s*;?$/.test(code) && MVU_BUNDLE.test(code);
 }
+function stripMvuBundleImport(content) {
+  return content.replace(MVU_BUNDLE_IMPORT, "");
+}
 function rewriteMvuZodImport(content) {
   return content.replace(MVU_ZOD_IMPORT, (_m, names) => `const {${names.replace(/\bas\b/g, ":")}} = window.__vishrunMvuZod;`);
+}
+
+// src/preset-scripts/st-selectors.ts
+var DIRECT_ST_CHILD = /(?<![=-])\s*>\s*(?=\.mes_(?:block|text)\b)/g;
+function relaxStChildSelectors(code) {
+  return code.replace(DIRECT_ST_CHILD, " ");
 }
 
 // src/preset-scripts/mvu-schema.ts
@@ -2776,6 +2800,177 @@ function resolveMacrosBatch(ctx, chatId, characterId, templates, timeoutMs = RES
   });
 }
 
+// src/render/inline-json.ts
+function inlineJson(value) {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+// src/render/mvu-shim.ts
+var MVU_EVENTS = Object.freeze({
+  VARIABLE_INITIALIZED: "mag_variable_initiailized",
+  VARIABLE_UPDATE_STARTED: "mag_variable_update_started",
+  COMMAND_PARSED: "mag_command_parsed",
+  VARIABLE_UPDATE_ENDED: "mag_variable_update_ended",
+  BEFORE_MESSAGE_UPDATE: "mag_before_message_update"
+});
+function createMvuHelpers(consts) {
+  const listeners = new Map;
+  function registerListener(event, listener, once) {
+    let set = listeners.get(event);
+    if (!set) {
+      set = new Set;
+      listeners.set(event, set);
+    }
+    if (once) {
+      const wrapper = (...args) => {
+        set.delete(wrapper);
+        return listener(...args);
+      };
+      set.add(wrapper);
+    } else {
+      set.add(listener);
+    }
+  }
+  return {
+    Mvu: {
+      events: MVU_EVENTS,
+      getMvuData(opts) {
+        return consts.read ? consts.read(opts) : consts.variablesSnapshot;
+      },
+      async replaceMvuData(data, opts) {
+        if (consts.write)
+          await consts.write(data, opts);
+      },
+      async parseMessage() {
+        return;
+      },
+      isDuringExtraAnalysis() {
+        return false;
+      }
+    },
+    getAllVariables() {
+      return consts.variablesSnapshot;
+    },
+    async waitGlobalInitialized(name) {
+      if (name === "Mvu")
+        return;
+      return new Promise(() => {});
+    },
+    eventOn(event, listener) {
+      registerListener(event, listener, false);
+    },
+    eventOnce(event, listener) {
+      registerListener(event, listener, true);
+    },
+    eventEmit(event, ...args) {
+      const set = listeners.get(event);
+      if (!set)
+        return;
+      for (const l of [...set]) {
+        try {
+          l(...args);
+        } catch (e) {
+          console.warn("[vishrun:mvu] listener threw:", e);
+        }
+      }
+    },
+    eventRemoveListener(event, listener) {
+      listeners.get(event)?.delete(listener);
+    },
+    eventClearAll() {
+      listeners.clear();
+    },
+    errorCatched(fn) {
+      return (...args) => {
+        try {
+          return fn(...args);
+        } catch (e) {
+          console.error("[vishrun:mvu] errorCatched:", e);
+          throw e;
+        }
+      };
+    }
+  };
+}
+function mvuShim(consts) {
+  const constsJson = inlineJson({ variablesSnapshot: consts.variablesSnapshot });
+  const eventsJson = JSON.stringify(MVU_EVENTS);
+  return `<script>(function(){
+var MVUC = ${constsJson};
+var EVENTS = ${eventsJson};
+var listeners = {};
+function reg(event, listener, once){
+  if (!listeners[event]) listeners[event] = [];
+  var arr = listeners[event];
+  if (once) {
+    var wrap = function(){
+      var i = arr.indexOf(wrap);
+      if (i >= 0) arr.splice(i, 1);
+      return listener.apply(null, arguments);
+    };
+    arr.push(wrap);
+  } else {
+    arr.push(listener);
+  }
+}
+window.Mvu = {
+  events: EVENTS,
+  getMvuData: function(){ return MVUC.variablesSnapshot; },
+  replaceMvuData: function(){ return Promise.resolve(); },
+  parseMessage: function(){ return Promise.resolve(undefined); },
+  isDuringExtraAnalysis: function(){ return false; }
+};
+window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
+window.waitGlobalInitialized = function(name){
+  if (name === 'Mvu') return Promise.resolve();
+  return new Promise(function(){});
+};
+window.eventOn = function(event, listener){ reg(event, listener, false); };
+window.eventOnce = function(event, listener){ reg(event, listener, true); };
+window.eventEmit = function(event){
+  var arr = listeners[event];
+  if (!arr) return;
+  var args = Array.prototype.slice.call(arguments, 1);
+  var copy = arr.slice();
+  for (var i = 0; i < copy.length; i++) {
+    try { copy[i].apply(null, args); } catch (e) { try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} }
+  }
+};
+window.eventRemoveListener = function(event, listener){
+  var arr = listeners[event];
+  if (!arr) return;
+  var i = arr.indexOf(listener);
+  if (i >= 0) arr.splice(i, 1);
+};
+window.eventClearAll = function(){ listeners = {}; };
+window.errorCatched = function(fn){
+  return function(){
+    try { return fn.apply(this, arguments); }
+    catch (e) { try { console.error('[vishrun:mvu] errorCatched:', e); } catch (_e) {} throw e; }
+  };
+};
+})();</script>`;
+}
+
+// src/preset-scripts/mvu-states.ts
+function messageIndex(id, count, latest) {
+  if (id === undefined || id === "latest")
+    return latest >= 0 ? latest : null;
+  const n = Number(id);
+  if (!Number.isInteger(n) || n < -count || n >= count)
+    return null;
+  return n < 0 ? count + n : n;
+}
+function mvuAt(changes, index) {
+  let found = null;
+  for (const c of changes) {
+    if (c.index > index)
+      break;
+    found = c;
+  }
+  return found ? structuredClone(found.data) : null;
+}
+
 // src/preset-scripts/th-api.ts
 var TAVERN_EVENTS = {
   APP_READY: "app_ready",
@@ -2802,7 +2997,11 @@ var TAVERN_EVENTS = {
   GENERATION_ENDED: "generation_ended",
   GENERATION_STOPPED: "generation_stopped",
   STREAM_TOKEN_RECEIVED: "stream_token_received",
-  WORLD_INFO_ACTIVATED: "world_info_activated"
+  WORLD_INFO_ACTIVATED: "world_info_activated",
+  MESSAGE_SWIPE_DELETED: "message_swipe_deleted",
+  MORE_MESSAGES_LOADED: "more_messages_loaded",
+  CHAT_CREATED: "chat_created",
+  CHAT_DELETED: "chat_deleted"
 };
 function toastrFor(ctx) {
   const toast = (kind) => (message, title) => {
@@ -2879,6 +3078,64 @@ async function refreshRegexes(state) {
   const chatId = state.ctx.getActiveChat().chatId;
   state.regexes = await presetRpc(state.ctx, "regex_rows", { chatId });
 }
+function newMvuCache() {
+  let markLoaded = () => {};
+  const loaded = new Promise((r) => {
+    markLoaded = r;
+  });
+  return { changes: [], loaded, markLoaded, seq: 0 };
+}
+function isStSystem(m) {
+  return m.role === "system" || m.hidden === true;
+}
+async function refreshMvu(state, replyIndex) {
+  const chatId = state.ctx.getActiveChat().chatId;
+  const seq = ++state.mvu.seq;
+  const r = chatId ? await presetRpc(state.ctx, "mvu_states", { chatId, replyIndex }).catch(() => null) : null;
+  if (seq === state.mvu.seq)
+    state.mvu.changes = r?.changes ?? [];
+  state.mvu.markLoaded();
+  return r;
+}
+var MVU_COMMAND_TYPES = { remove: "delete" };
+async function mvuAfterReply(state, index) {
+  const r = await refreshMvu(state, index);
+  if (!r?.reply || r.reply.commands.length === 0)
+    return;
+  const after = mvuAt(state.mvu.changes, index);
+  if (!after)
+    return;
+  const before = mvuAt(state.mvu.changes, index - 1) ?? { stat_data: {} };
+  const variables = structuredClone(before);
+  const commands = r.reply.commands.map((c) => ({ ...c, type: MVU_COMMAND_TYPES[c.type] ?? c.type }));
+  emit(state, MVU_EVENTS.VARIABLE_UPDATE_STARTED, variables);
+  emit(state, MVU_EVENTS.COMMAND_PARSED, variables, commands, r.reply.content);
+  for (const k of Object.keys(variables))
+    delete variables[k];
+  Object.assign(variables, structuredClone(after));
+  emit(state, MVU_EVENTS.VARIABLE_UPDATE_ENDED, variables, before);
+  emit(state, MVU_EVENTS.BEFORE_MESSAGE_UPDATE, { variables, message_content: r.reply.content });
+  if (JSON.stringify(variables) === JSON.stringify(after))
+    return;
+  await saveMvu(state, index, variables);
+}
+async function saveMvu(state, index, data) {
+  const chatId = state.ctx.getActiveChat().chatId;
+  const messageId = state.messages[index]?.id;
+  if (!chatId || !messageId)
+    return;
+  await presetRpc(state.ctx, "mvu_replace", { chatId, messageId, data: JSON.parse(JSON.stringify(data)) }).catch((e) => console.warn("[vishrun] MVU save", e));
+  await refreshMvu(state);
+}
+function uninjectPrompts(state, ids) {
+  for (const id of ids ?? [...state.injected.keys()]) {
+    const chatId = state.injected.get(id);
+    if (chatId === undefined)
+      continue;
+    state.injected.delete(id);
+    presetRpc(state.ctx, "ext_prompt", { chatId, key: id, value: "", position: -1, depth: 0, role: 0 }).catch((e) => console.warn("[vishrun] uninjectPrompts", e));
+  }
+}
 async function refreshMessages(state) {
   const chatId = state.ctx.getActiveChat().chatId;
   state.messages = chatId ? await getChatMessages(chatId).catch(() => []) : [];
@@ -2934,7 +3191,55 @@ function buildThApi(state, script, win) {
       return state.vars.chat;
     if (type === "character")
       return state.vars.character;
+    if (type === "message") {
+      const i = msgIndex(opt);
+      return i === null ? {} : mvuAt(state.mvu.changes, i) ?? {};
+    }
     return {};
+  };
+  function msgIndex(opt) {
+    let latest = state.messages.length - 1;
+    while (latest >= 0 && isStSystem(state.messages[latest]))
+      latest--;
+    return messageIndex(isPlainObject(opt) ? opt.message_id : undefined, state.messages.length, latest);
+  }
+  const writeMessageVars = async (vars, opt) => {
+    const i = msgIndex(opt);
+    if (i === null)
+      throw new Error(`message_id '${String(isPlainObject(opt) ? opt.message_id : "")}' is out of range`);
+    await saveMvu(state, i, JSON.parse(JSON.stringify(vars)));
+  };
+  const mvu = createMvuHelpers({
+    variablesSnapshot: { stat_data: {} },
+    read: (opt) => clone(getVars({ type: "message", ...opt ?? {} })),
+    write: (data, opt) => writeMessageVars(data, opt)
+  }).Mvu;
+  const injectPrompts = (prompts, opts) => {
+    const chatId = ctx.getActiveChat().chatId;
+    const list = Array.isArray(prompts) ? prompts.filter(isPlainObject) : [];
+    const ids = list.map((p) => String(p.id ?? ""));
+    if (chatId) {
+      for (const p of list) {
+        const id = String(p.id ?? "");
+        const role = { system: 0, user: 1, assistant: 2 }[String(p.role ?? "system")] ?? 0;
+        state.injected.set(id, chatId);
+        presetRpc(ctx, "ext_prompt", {
+          chatId,
+          key: id,
+          value: String(p.content ?? ""),
+          position: p.position === "none" ? -1 : 1,
+          depth: Number(p.depth ?? 0) || 0,
+          role,
+          injected: true
+        }).catch((e) => console.warn("[vishrun] injectPrompts", e));
+      }
+    }
+    const uninject = () => uninjectPrompts(state, ids);
+    if (isPlainObject(opts) && opts.once === true) {
+      addListener(state, TAVERN_EVENTS.GENERATION_ENDED, uninject, true);
+      addListener(state, TAVERN_EVENTS.GENERATION_STOPPED, uninject, true);
+    }
+    return { uninject };
   };
   const setVars = (vars, opt) => {
     const type = scopeOf(opt);
@@ -2943,6 +3248,10 @@ function buildThApi(state, script, win) {
       try {
         localStorage.setItem(scriptVarsKey, JSON.stringify(copy));
       } catch {}
+      return;
+    }
+    if (type === "message") {
+      writeMessageVars(copy, opt).catch((e) => console.warn("[vishrun] message variables", e));
       return;
     }
     if (type !== "global" && type !== "chat" && type !== "character")
@@ -3310,9 +3619,13 @@ function buildThApi(state, script, win) {
     tavern_events: { ...TAVERN_EVENTS },
     iframe_events: {},
     errorCatched: (fn) => fn,
-    waitGlobalInitialized: async () => {
-      return;
+    waitGlobalInitialized: async (name) => {
+      if (name === "Mvu")
+        await state.mvu.loaded;
     },
+    Mvu: mvu,
+    injectPrompts,
+    uninjectPrompts: (ids) => uninjectPrompts(state, Array.isArray(ids) ? ids.map(String) : []),
     substitudeMacros: (text) => localMacros(String(text ?? "")).replace(/\{\{char\}\}/gi, typeof state.character?.name === "string" ? state.character.name : "{{char}}"),
     getTavernHelperVersion: () => "4.0.0",
     toastr: toastrFor(ctx)
@@ -3328,7 +3641,7 @@ function toStChat(messages, greetings) {
   return messages.map((m, i) => ({
     name: m.name ?? "",
     is_user: m.is_user,
-    is_system: m.role === "system" || m.hidden === true,
+    is_system: isStSystem(m),
     mes: m.content,
     ...greetingSwipes(i, m.is_user, m.content, greetings),
     extra: m.stExtra ? JSON.parse(JSON.stringify(m.stExtra)) : {}
@@ -3633,7 +3946,7 @@ function waitForMessages(expected, timeoutMs = 3000) {
 var sourceKey = (s) => `${s.kind}:${s.id}`;
 function runnable(src) {
   const owner = src.kind === "preset" ? src.id : `character:${src.id}`;
-  return src.scripts.filter((s) => !isMvuLoader(s.content)).map((s) => ({ ...s, owner, content: rewriteMvuZodImport(s.content) }));
+  return src.scripts.filter((s) => !isMvuLoader(s.content)).map((s) => ({ ...s, owner, content: relaxStChildSelectors(rewriteMvuZodImport(stripMvuBundleImport(s.content))) }));
 }
 var FRAME_ATTR = "data-vishrun-preset-script";
 function jqueryForParent(source) {
@@ -3717,6 +4030,7 @@ function installPresetScripts(ctx) {
     running.stopAlias();
     running.stopGlobal();
     running.state.listeners.clear();
+    uninjectPrompts(running.state);
     clearMvuSchema();
     running = null;
   };
@@ -3739,6 +4053,8 @@ function installPresetScripts(ctx) {
       stMeta: {},
       userName: "",
       st: null,
+      mvu: newMvuCache(),
+      injected: new Map,
       getButtons: (id) => buttons.get(id) ?? [],
       setButtons: (scriptId, list) => {
         buttons.set(scriptId, list);
@@ -3821,7 +4137,8 @@ function installPresetScripts(ctx) {
         await refreshPreset(st).catch(() => {});
       }
       if (chatChanged) {
-        await Promise.all([refreshVars(st), refreshMessages(st), refreshPreset(st), refreshCharacter(st), refreshWorldbooks(st), refreshRegexes(st), refreshStMeta(st)]).catch(() => {});
+        uninjectPrompts(st);
+        await Promise.all([refreshVars(st), refreshMessages(st), refreshMvu(st), refreshPreset(st), refreshCharacter(st), refreshWorldbooks(st), refreshRegexes(st), refreshStMeta(st)]).catch(() => {});
         emit(st, TAVERN_EVENTS.CHAT_CHANGED, chatId);
       }
       return;
@@ -3859,7 +4176,8 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
     const runKey = allowed.map(sourceKey).join("|");
     const scripts = allowed.flatMap(runnable);
     const { state, actions } = makeState(info, scripts);
-    await Promise.all([refreshPreset(state), refreshVars(state), refreshMessages(state), refreshCharacter(state), refreshWorldbooks(state), refreshRegexes(state), refreshStMeta(state)]).catch((e) => {
+    await presetRpc(ctx, "inject_clear", {}).catch(() => {});
+    await Promise.all([refreshPreset(state), refreshVars(state), refreshMessages(state), refreshMvu(state), refreshCharacter(state), refreshWorldbooks(state), refreshRegexes(state), refreshStMeta(state)]).catch((e) => {
       console.warn("[vishrun] scripts: initial load", e);
     });
     const presetSource = allowed.find((s) => s.kind === "preset");
@@ -3868,6 +4186,10 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
     ensureFontAwesome();
     const frames = [];
     const seen = new WeakMap;
+    const roleOf = (i) => {
+      const m = state.messages[i];
+      return m ? { isUser: m.is_user, isSystem: isStSystem(m) } : null;
+    };
     const onRows = (rows) => {
       const fresh = [];
       for (const row of rows) {
@@ -3889,6 +4211,7 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
           if (!msg)
             continue;
           seen.set(row, rowKey(row, msg.content.length));
+          setRowRole(row, roleOf(idx));
           emit(state, msg.is_user ? TAVERN_EVENTS.USER_MESSAGE_RENDERED : TAVERN_EVENTS.CHARACTER_MESSAGE_RENDERED, idx);
           if (idx === 0)
             greetingSwiped?.();
@@ -3903,7 +4226,7 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
         presetRpc(ctx, "set_prefill", { presetId: state.presetId, value }).then(() => refreshPreset(state)).catch((e) => console.warn("[vishrun] scripts: prefill", e));
       });
     }
-    running.stopAlias = watchStAlias(document, onRows);
+    running.stopAlias = watchStAlias(document, onRows, roleOf);
     await waitForMessages(state.messages.length > 0);
     const libraries = await frameLibraries(ctx);
     for (const s of scripts)
@@ -3926,7 +4249,7 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
     if (!running)
       return;
     const st = running.state;
-    (refresh ? refreshMessages(st) : Promise.resolve()).then(() => {
+    (refresh ? Promise.all([refreshMessages(st), refreshMvu(st)]) : Promise.resolve()).then(() => {
       const id = payload?.message?.index_in_chat;
       emit(st, stEvent, typeof id === "number" ? id : st.messages.length - 1);
     });
@@ -3952,6 +4275,20 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
     forward("MESSAGE_EDITED", TAVERN_EVENTS.MESSAGE_UPDATED, false),
     forward("MESSAGE_DELETED", TAVERN_EVENTS.MESSAGE_DELETED, true),
     forward("MESSAGE_SWIPED", TAVERN_EVENTS.MESSAGE_SWIPED, true),
+    ctx.events.on("MESSAGE_SWIPED", (payload) => {
+      const p = payload;
+      if (!running || p?.action !== "deleted")
+        return;
+      emit(running.state, TAVERN_EVENTS.MESSAGE_SWIPE_DELETED, { messageId: p.message?.index_in_chat, swipeId: p.swipeId, newSwipeId: p.message?.swipe_id });
+    }),
+    ctx.events.on("CHAT_CREATED", () => {
+      if (running)
+        emit(running.state, TAVERN_EVENTS.CHAT_CREATED);
+    }),
+    ctx.events.on("CHAT_DELETED", (payload) => {
+      if (running)
+        emit(running.state, TAVERN_EVENTS.CHAT_DELETED, payload?.id ?? "");
+    }),
     ctx.events.on("MESSAGE_EDITED", (payload) => {
       if (!running || payload?.message?.index_in_chat !== 0)
         return;
@@ -3973,7 +4310,20 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
         greetingSwiped = fire;
       });
     }),
-    forward("GENERATION_ENDED", TAVERN_EVENTS.MESSAGE_RECEIVED, true),
+    ctx.events.on("GENERATION_ENDED", (payload) => {
+      if (!running)
+        return;
+      const st = running.state;
+      const p = payload || {};
+      refreshMessages(st).then(async () => {
+        const idx = p.messageId ? st.messages.findIndex((m) => m.id === p.messageId) : -1;
+        if (idx >= 0 && !p.error && p.generationType !== "impersonate")
+          await mvuAfterReply(st, idx).catch((e) => console.warn("[vishrun] MVU events", e));
+        else
+          await refreshMvu(st);
+        emit(st, TAVERN_EVENTS.MESSAGE_RECEIVED, idx >= 0 ? idx : st.messages.length - 1);
+      });
+    }),
     ctx.events.on("GENERATION_STARTED", (payload) => {
       if (!running)
         return;
@@ -4111,11 +4461,6 @@ function shouldInjectLodash(env) {
 }
 function shouldInjectMvuShim(env) {
   return env === "tavern-mvu";
-}
-
-// src/render/inline-json.ts
-function inlineJson(value) {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
 // src/render/th-helpers-shim.ts
@@ -4450,74 +4795,6 @@ function stripCdnJQuery(html) {
 // src/render/lodash-shim.ts
 function lodashShim() {
   return "<script>" + lodash_4_18_1_min_default + "</script>";
-}
-
-// src/render/mvu-shim.ts
-var MVU_EVENTS = Object.freeze({
-  VARIABLE_INITIALIZED: "mag_variable_initiailized",
-  VARIABLE_UPDATE_STARTED: "mag_variable_update_started",
-  COMMAND_PARSED: "mag_command_parsed",
-  VARIABLE_UPDATE_ENDED: "mag_variable_update_ended",
-  BEFORE_MESSAGE_UPDATE: "mag_before_message_update"
-});
-function mvuShim(consts) {
-  const constsJson = inlineJson({ variablesSnapshot: consts.variablesSnapshot });
-  const eventsJson = JSON.stringify(MVU_EVENTS);
-  return `<script>(function(){
-var MVUC = ${constsJson};
-var EVENTS = ${eventsJson};
-var listeners = {};
-function reg(event, listener, once){
-  if (!listeners[event]) listeners[event] = [];
-  var arr = listeners[event];
-  if (once) {
-    var wrap = function(){
-      var i = arr.indexOf(wrap);
-      if (i >= 0) arr.splice(i, 1);
-      return listener.apply(null, arguments);
-    };
-    arr.push(wrap);
-  } else {
-    arr.push(listener);
-  }
-}
-window.Mvu = {
-  events: EVENTS,
-  getMvuData: function(){ return MVUC.variablesSnapshot; },
-  replaceMvuData: function(){ return Promise.resolve(); },
-  parseMessage: function(){ return Promise.resolve(undefined); },
-  isDuringExtraAnalysis: function(){ return false; }
-};
-window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
-window.waitGlobalInitialized = function(name){
-  if (name === 'Mvu') return Promise.resolve();
-  return new Promise(function(){});
-};
-window.eventOn = function(event, listener){ reg(event, listener, false); };
-window.eventOnce = function(event, listener){ reg(event, listener, true); };
-window.eventEmit = function(event){
-  var arr = listeners[event];
-  if (!arr) return;
-  var args = Array.prototype.slice.call(arguments, 1);
-  var copy = arr.slice();
-  for (var i = 0; i < copy.length; i++) {
-    try { copy[i].apply(null, args); } catch (e) { try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} }
-  }
-};
-window.eventRemoveListener = function(event, listener){
-  var arr = listeners[event];
-  if (!arr) return;
-  var i = arr.indexOf(listener);
-  if (i >= 0) arr.splice(i, 1);
-};
-window.eventClearAll = function(){ listeners = {}; };
-window.errorCatched = function(fn){
-  return function(){
-    try { return fn.apply(this, arguments); }
-    catch (e) { try { console.error('[vishrun:mvu] errorCatched:', e); } catch (_e) {} throw e; }
-  };
-};
-})();</script>`;
 }
 
 // src/render/size-reporter.ts

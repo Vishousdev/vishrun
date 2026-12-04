@@ -9,6 +9,7 @@ const TEXT_SELECTORS = ['[class*="_prose_"]', '[class*="_content_"]'];
 // ST's .mes_block holds a message's name and text: here, the bubble.
 const BLOCK_SELECTOR = '[class*="_bubble_"]';
 const MARK = 'data-vishrun-st-alias';
+const ROLE_ATTRS = ['is_user', 'is_system'] as const;
 const PRE_MARK = 'data-vishrun-st-pre';
 /** Bumped on a row whenever its text is re-rendered with new fenced blocks. */
 export const RENDER_MARK = 'data-vishrun-st-render';
@@ -29,11 +30,21 @@ function wrapFencedCode(text: Element): number {
   return wrapped;
 }
 
+// ST's is_user / is_system attributes on .mes, as "true" / "false".
+export interface RowRole { isUser: boolean; isSystem: boolean }
+export type RoleOf = (index: number) => RowRole | null;
+
+export function setRowRole(row: Element, role: RowRole | null): void {
+  if (!role) return;
+  const values = [String(role.isUser), String(role.isSystem)];
+  ROLE_ATTRS.forEach((name, i) => { if (row.getAttribute(name) !== values[i]) row.setAttribute(name, values[i]); });
+}
+
 function isTopRow(el: Element): boolean {
   return !el.parentElement?.closest(ROW_SELECTOR);
 }
 
-export function applyStAlias(doc: Document = document): Element[] {
+export function applyStAlias(doc: Document = document, roleOf?: RoleOf): Element[] {
   const rows = [...doc.querySelectorAll(ROW_SELECTOR)].filter(isTopRow);
   if (rows.length === 0) return rows;
   const list = rows[0].parentElement;
@@ -51,6 +62,7 @@ export function applyStAlias(doc: Document = document): Element[] {
     if (!row.classList.contains('mes')) row.classList.add('mes');
     const idx = row.getAttribute('data-message-index') ?? '';
     if (row.getAttribute('mesid') !== idx) row.setAttribute('mesid', idx);
+    if (roleOf) setRowRole(row, roleOf(Number(idx)));
     // Re-checked on every pass: React may replace the text element, leaving
     // the name on an outer one that matched while the row was still mounting.
     let text: Element | null = null;
@@ -77,6 +89,7 @@ export function clearStAlias(doc: Document = document): void {
   for (const row of doc.querySelectorAll(`${ROW_SELECTOR}.mes`)) {
     row.classList.remove('mes');
     row.removeAttribute('mesid');
+    for (const name of ROLE_ATTRS) row.removeAttribute(name);
     row.removeAttribute(RENDER_MARK);
   }
   for (const el of doc.querySelectorAll('.mes_text, .mes_block')) el.classList.remove('mes_text', 'mes_block');
@@ -85,14 +98,14 @@ export function clearStAlias(doc: Document = document): void {
 
 // Keeps the names in place while the virtual list mounts and re-renders rows.
 // `onRows` gets the current top-level rows after each pass.
-export function watchStAlias(doc: Document = document, onRows?: (rows: Element[]) => void): () => void {
+export function watchStAlias(doc: Document = document, onRows?: (rows: Element[]) => void, roleOf?: RoleOf): () => void {
   let scheduled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const run = () => {
     if (!scheduled) return;
     scheduled = false;
     clearTimeout(timer);
-    const rows = applyStAlias(doc);
+    const rows = applyStAlias(doc, roleOf);
     if (onRows && rows.length) onRows(rows);
   };
   // Next frame, or a short timer when frames are paused (background tabs).

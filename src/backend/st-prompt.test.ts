@@ -2,7 +2,18 @@ import { expect, test } from 'bun:test';
 import type { LlmMessageDTO } from 'lumiverse-spindle-types';
 
 (globalThis as unknown as { spindle: unknown }).spindle = {};
-const { depthPromptOf, insertAtDepth } = await import('./st-prompt');
+const { clearInjectedPrompts, depthPromptOf, extensionPromptsOf, insertAtDepth, setExtensionPrompt } = await import('./st-prompt');
+
+test('clearing injected prompts drops only that user\'s, in every chat', () => {
+  const p = { value: 'x', position: 1, depth: 0, role: 1 };
+  setExtensionPrompt('c1', 'own', { ...p, injectedBy: 'u1' });
+  setExtensionPrompt('c2', 'own2', { ...p, injectedBy: 'u1' });
+  setExtensionPrompt('c1', 'other', { ...p, injectedBy: 'u2' });
+  setExtensionPrompt('c1', 'st', p);
+  clearInjectedPrompts('u1');
+  expect([...extensionPromptsOf('c1').keys()]).toEqual(['other', 'st']);
+  expect(extensionPromptsOf('c2').size).toBe(0);
+});
 
 const h = (content: string): LlmMessageDTO => ({ role: 'user', content, __isChatHistory: true });
 const s = (content: string): LlmMessageDTO => ({ role: 'system', content });

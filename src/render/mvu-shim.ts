@@ -14,6 +14,9 @@ export type { MvuData };
 
 export interface MvuConstants {
   variablesSnapshot: MvuData;
+  // Live per-message state for script runtimes; widgets use the snapshot.
+  read?(opts?: Record<string, unknown>): MvuData;
+  write?(data: MvuData, opts?: Record<string, unknown>): Promise<void>;
 }
 
 export const MVU_EVENTS = Object.freeze({
@@ -66,11 +69,11 @@ export function createMvuHelpers(consts: MvuConstants): MvuHandle {
   return {
     Mvu: {
       events: MVU_EVENTS,
-      getMvuData() {
-        return consts.variablesSnapshot;
+      getMvuData(opts) {
+        return consts.read ? consts.read(opts) : consts.variablesSnapshot;
       },
-      async replaceMvuData() {
-        // Stub: no card in scope writes back via this API.
+      async replaceMvuData(data, opts) {
+        if (consts.write) await consts.write(data, opts);
       },
       async parseMessage() {
         return undefined;

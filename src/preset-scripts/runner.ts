@@ -3,19 +3,20 @@ import JQUERY_SOURCE from '../vendor/jquery-3.5.1.min.js' with { type: 'text' };
 import LODASH_SOURCE from '../vendor/lodash-4.18.1.min.js' with { type: 'text' };
 import ZOD_SOURCE from '../vendor/cdn/zod-3.25.76-v4.min.js.txt';
 import { presetRpc } from './rpc';
-import { RENDER_MARK, watchStAlias } from './st-dom-alias';
+import { RENDER_MARK, setRowRole, watchStAlias, type RoleOf } from './st-dom-alias';
 import { matchStIds } from './st-ids';
 import { trackPageNodes } from './page-nodes';
 import { installStandIns } from './st-stand-ins';
-import { isMvuLoader, rewriteMvuZodImport } from './script-imports';
+import { isMvuLoader, rewriteMvuZodImport, stripMvuBundleImport } from './script-imports';
+import { relaxStChildSelectors } from './st-selectors';
 import { clearMvuSchema } from './mvu-schema';
 import { fetchCdnBundle } from '../core/asset-injector';
 import { cardGreetings, greetingIndex } from '../core/greetings';
 import { getActiveCard } from '../state/active-card';
 import { createSillyTavern, refreshStMeta } from './st-context';
 import {
-  buildThApi, emit, refreshCharacter, refreshMessages, refreshPreset, refreshRegexes, refreshVars, refreshWorldbooks, TAVERN_EVENTS, toastrFor,
-  type RuntimeState, type ScriptButton,
+  buildThApi, emit, isStSystem, mvuAfterReply, newMvuCache, refreshCharacter, refreshMessages, refreshMvu, refreshPreset, refreshRegexes, refreshVars,
+  refreshWorldbooks, TAVERN_EVENTS, toastrFor, uninjectPrompts, type RuntimeState, type ScriptButton,
 } from './th-api';
 
 // Runs JS-Slash-Runner scripts (tavern_helper) from the active preset and the
@@ -93,13 +94,13 @@ function waitForMessages(expected: boolean, timeoutMs = 3000): Promise<void> {
 
 const sourceKey = (s: Source) => `${s.kind}:${s.id}`;
 
-// Scripts to run from a source. MagVarUpdate loaders are skipped, since
-// Vishrun's MVU does that job.
+// Scripts to run from a source. MagVarUpdate loaders are skipped and the
+// bundle import is removed from larger scripts, since Vishrun's MVU does that job.
 function runnable(src: Source): RunScript[] {
   const owner = src.kind === 'preset' ? src.id : `character:${src.id}`;
   return src.scripts
     .filter((s) => !isMvuLoader(s.content))
-    .map((s) => ({ ...s, owner, content: rewriteMvuZodImport(s.content) }));
+    .map((s) => ({ ...s, owner, content: relaxStChildSelectors(rewriteMvuZodImport(stripMvuBundleImport(s.content))) }));
 }
 
 interface Running {
@@ -196,6 +197,7 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     running.stopAlias();
     running.stopGlobal();
     running.state.listeners.clear();
+    uninjectPrompts(running.state);
     clearMvuSchema();
     running = null;
   };
@@ -219,6 +221,8 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
       stMeta: {},
       userName: '',
       st: null,
+      mvu: newMvuCache(),
+      injected: new Map(),
       getButtons: (id) => buttons.get(id) ?? [],
       setButtons: (scriptId, list) => {
         buttons.set(scriptId, list);
@@ -299,7 +303,8 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
         await refreshPreset(st).catch(() => {});
       }
       if (chatChanged) {
-        await Promise.all([refreshVars(st), refreshMessages(st), refreshPreset(st), refreshCharacter(st), refreshWorldbooks(st), refreshRegexes(st), refreshStMeta(st)]).catch(() => {});
+        uninjectPrompts(st);
+        await Promise.all([refreshVars(st), refreshMessages(st), refreshMvu(st), refreshPreset(st), refreshCharacter(st), refreshWorldbooks(st), refreshRegexes(st), refreshStMeta(st)]).catch(() => {});
         emit(st, TAVERN_EVENTS.CHAT_CHANGED, chatId);
       }
       return;
@@ -332,7 +337,9 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
 
     const scripts = allowed.flatMap(runnable);
     const { state, actions } = makeState(info, scripts);
-    await Promise.all([refreshPreset(state), refreshVars(state), refreshMessages(state), refreshCharacter(state), refreshWorldbooks(state), refreshRegexes(state), refreshStMeta(state)]).catch((e) => {
+    // Prompts from injectPrompts belong to the page that set them.
+    await presetRpc(ctx, 'inject_clear', {}).catch(() => {});
+    await Promise.all([refreshPreset(state), refreshVars(state), refreshMessages(state), refreshMvu(state), refreshCharacter(state), refreshWorldbooks(state), refreshRegexes(state), refreshStMeta(state)]).catch((e) => {
       console.warn('[vishrun] scripts: initial load', e);
     });
     const presetSource = allowed.find((s) => s.kind === 'preset');
@@ -342,6 +349,10 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     // SillyTavern emits *_MESSAGE_RENDERED when a message is drawn; Lumiverse's
     // virtual list mounts rows on scroll, so a new row or new text re-emits.
     const seen = new WeakMap<Element, string>();
+    const roleOf: RoleOf = (i) => {
+      const m = state.messages[i];
+      return m ? { isUser: m.is_user, isSystem: isStSystem(m) } : null;
+    };
     const onRows = (rows: Element[]) => {
       const fresh: Element[] = [];
       for (const row of rows) {
@@ -360,6 +371,7 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
           const msg = state.messages[idx];
           if (!msg) continue;
           seen.set(row, rowKey(row, msg.content.length));
+          setRowRole(row, roleOf(idx));
           emit(state, msg.is_user ? TAVERN_EVENTS.USER_MESSAGE_RENDERED : TAVERN_EVENTS.CHARACTER_MESSAGE_RENDERED, idx);
           if (idx === 0) greetingSwiped?.();
         }
@@ -376,7 +388,7 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     }
     // Like JS-Slash-Runner, scripts start once the chat is on the page, so
     // their first pass over the messages finds them.
-    running.stopAlias = watchStAlias(document, onRows);
+    running.stopAlias = watchStAlias(document, onRows, roleOf);
     await waitForMessages(state.messages.length > 0);
     const libraries = await frameLibraries(ctx);
     for (const s of scripts) frames.push(await startFrame(state, s, libraries));
@@ -394,7 +406,7 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     ctx.events.on(lumiEvent, (payload) => {
       if (!running) return;
       const st = running.state;
-      void (refresh ? refreshMessages(st) : Promise.resolve()).then(() => {
+      void (refresh ? Promise.all([refreshMessages(st), refreshMvu(st)]) : Promise.resolve()).then(() => {
         const id = (payload as { message?: { index_in_chat?: number } } | null)?.message?.index_in_chat;
         emit(st, stEvent, typeof id === 'number' ? id : st.messages.length - 1);
       });
@@ -421,6 +433,15 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     forward('MESSAGE_EDITED', TAVERN_EVENTS.MESSAGE_UPDATED, false),
     forward('MESSAGE_DELETED', TAVERN_EVENTS.MESSAGE_DELETED, true),
     forward('MESSAGE_SWIPED', TAVERN_EVENTS.MESSAGE_SWIPED, true),
+    ctx.events.on('MESSAGE_SWIPED', (payload) => {
+      const p = payload as { action?: string; swipeId?: number; message?: { index_in_chat?: number; swipe_id?: number } } | null;
+      if (!running || p?.action !== 'deleted') return;
+      emit(running.state, TAVERN_EVENTS.MESSAGE_SWIPE_DELETED, { messageId: p.message?.index_in_chat, swipeId: p.swipeId, newSwipeId: p.message?.swipe_id });
+    }),
+    ctx.events.on('CHAT_CREATED', () => { if (running) emit(running.state, TAVERN_EVENTS.CHAT_CREATED); }),
+    ctx.events.on('CHAT_DELETED', (payload) => {
+      if (running) emit(running.state, TAVERN_EVENTS.CHAT_DELETED, (payload as { id?: string } | null)?.id ?? '');
+    }),
     // SillyTavern swipes message 0 to change greetings; Lumiverse rewrites it.
     ctx.events.on('MESSAGE_EDITED', (payload) => {
       if (!running || (payload as { message?: { index_in_chat?: number } } | null)?.message?.index_in_chat !== 0) return;
@@ -438,7 +459,19 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
         greetingSwiped = fire;
       });
     }),
-    forward('GENERATION_ENDED', TAVERN_EVENTS.MESSAGE_RECEIVED, true),
+    // A saved reply, new swipe or regeneration: MVU's update events first, as
+    // MVU handles the reply before other MESSAGE_RECEIVED listeners see it.
+    ctx.events.on('GENERATION_ENDED', (payload) => {
+      if (!running) return;
+      const st = running.state;
+      const p = (payload || {}) as { messageId?: string; error?: string; generationType?: string };
+      void refreshMessages(st).then(async () => {
+        const idx = p.messageId ? st.messages.findIndex((m) => m.id === p.messageId) : -1;
+        if (idx >= 0 && !p.error && p.generationType !== 'impersonate') await mvuAfterReply(st, idx).catch((e) => console.warn('[vishrun] MVU events', e));
+        else await refreshMvu(st);
+        emit(st, TAVERN_EVENTS.MESSAGE_RECEIVED, idx >= 0 ? idx : st.messages.length - 1);
+      });
+    }),
     // ST passes (type, options, dryRun), then fires GENERATION_AFTER_COMMANDS the same way.
     ctx.events.on('GENERATION_STARTED', (payload) => {
       if (!running) return;

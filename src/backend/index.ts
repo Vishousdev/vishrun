@@ -9,6 +9,7 @@ import { installHostReadHandler } from './host-read';
 import { installMvuMacros } from './mvu-macros';
 import { installPresetScriptsHandler } from './preset-scripts';
 import { installStPrompt } from './st-prompt';
+import { installSavedSwipeShift } from './own-meta';
 
 /**
  * Backend worker module. Vishrun is logically frontend-only, but the worker
@@ -32,6 +33,7 @@ installHostReadHandler();
 installMvuMacros();
 installPresetScriptsHandler();
 installStPrompt();
+installSavedSwipeShift();
 
 export function setup(): void {
   // intentionally empty — registration happens at module top level (above).

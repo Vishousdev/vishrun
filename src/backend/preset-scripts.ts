@@ -1,7 +1,10 @@
 import { api } from './common';
 import { referencesUnknownIds, type BlockLike } from '../preset-scripts/st-ids';
 import { entryFieldPatch, resolveStUid, stUidMap, type EntryLike } from '../core/st-entry-field';
-import { setExtensionPrompt } from './st-prompt';
+import { clearInjectedPrompts, setExtensionPrompt } from './st-prompt';
+import { saveMvuData, updateOwnEntries } from './own-meta';
+import { handleGetMessageStates } from './th-helpers';
+import type { MvuData } from '../core/mvu-data';
 
 // Backend side of the script runtime (src/preset-scripts) for preset and
 // character scripts. The frontend has no preset, variable or storage API, so
@@ -496,11 +499,19 @@ async function handle(op: string, args: Record<string, unknown>, userId: string)
     case 'msg_extra': {
       if (!chatId) return false;
       const items = Array.isArray(args.items) ? args.items as { id?: unknown; extra?: unknown }[] : [];
-      for (const it of items) {
-        if (typeof it.id !== 'string') continue;
-        const patch = { ownMetadata: { st_extra: it.extra ?? {} } };
-        await api.chat.updateMessage(chatId, it.id, patch as Parameters<typeof api.chat.updateMessage>[2]);
-      }
+      await updateOwnEntries(chatId, items.filter((it): it is { id: string; extra?: unknown } => typeof it.id === 'string')
+        .map((it) => [it.id, (e) => ({ ...e, st_extra: it.extra ?? {} })]));
+      return true;
+    }
+    // Per-message MVU state for script runtimes, plus one reply's parsed
+    // commands when replyIndex is given.
+    case 'mvu_states': {
+      if (!chatId) return null;
+      return handleGetMessageStates(chatId, userId, typeof args.replyIndex === 'number' ? args.replyIndex : undefined);
+    }
+    case 'mvu_replace': {
+      if (!chatId || typeof args.messageId !== 'string' || !args.data || typeof args.data !== 'object') return false;
+      await saveMvuData(chatId, args.messageId, args.data as MvuData);
       return true;
     }
     // Widget downloads (Lumiverse file transfers): start, write in order, finish.
@@ -537,7 +548,12 @@ async function handle(op: string, args: Record<string, unknown>, userId: string)
       if (!chatId) return false;
       setExtensionPrompt(chatId, String(args.key ?? ''), {
         value: String(args.value ?? ''), position: Number(args.position ?? 1), depth: Number(args.depth ?? 0), role: Number(args.role ?? 0),
+        ...(args.injected === true ? { injectedBy: userId } : {}),
       });
+      return true;
+    }
+    case 'inject_clear': {
+      clearInjectedPrompts(userId);
       return true;
     }
     case 'toast': {

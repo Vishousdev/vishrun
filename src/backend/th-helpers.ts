@@ -2,7 +2,8 @@ import type { CharacterDTO, ChatMessageDTO, SpindleAPI } from 'lumiverse-spindle
 import { api } from './common';
 import { cardGreetings, greetingIndex } from '../core/greetings';
 import { cachedCard } from './card-cache';
-import { computeVariablesSnapshot, emptyMvuData, type MvuData } from './mvu-parser';
+import { computeMessageStates, computeVariablesSnapshot, emptyMvuData, resolveActiveContent, type MvuData, type MvuStateChange } from './mvu-parser';
+import { extractCommands } from './mvu-commands';
 import { initvarFromEntries, type InitvarEntry } from './mvu-initvar';
 
 const LOG_PREFIX = '[vishrun:th-helpers]';
@@ -190,11 +191,11 @@ export async function handleGetMessagesSnapshot(
 ): Promise<SnapshotMessage[]> {
   const messages = await chat.getMessages(chatId);
   const snapshot = messages.map((m) => shapeSnapshotMessage(m as ChatMessageDTO));
-  // Initial greeting message: expose the card greetings as swipes, numbered
-  // as in SillyTavern, so greeting-selection widgets can index into them, and
-  // persist that array so a later setChatMessage(swipe_id) validates against
-  // it. Stored swipes are replaced only when they are all card greetings (an
-  // earlier derivation); real alternatives are kept.
+  // Initial greeting message: widgets read the card greetings as its swipes,
+  // numbered as in SillyTavern, with the shown one as swipe_id. Served only,
+  // never saved: Lumiverse writes message text into the active swipe slot, so
+  // a saved list would be overwritten by the next greeting change. Stored
+  // swipes that are not all card greetings are real alternatives and kept.
   const first = snapshot[0];
   if (first && first.role !== 'user') {
     try {
@@ -203,22 +204,12 @@ export async function handleGetMessagesSnapshot(
       const known = card ? [card.first_mes ?? '', ...(card.alternate_greetings ?? [])] : [];
       const derived = first.swipes.length <= 1 || first.swipes.every((s) => greetingIndex(s, known) >= 0);
       if (greetings.length > 1 && derived) {
-        // Keep the active slot equal to the displayed content (prior edits).
+        // An edited greeting keeps its text in its slot.
         const shown = greetingIndex(first.message, greetings);
-        const activeIdx = shown >= 0 ? shown
-          : first.swipe_id >= 0 && first.swipe_id < greetings.length ? first.swipe_id : 0;
-        const aligned = greetings.slice();
-        aligned[activeIdx] = first.message;
-        const changed = activeIdx !== first.swipe_id || aligned.length !== first.swipes.length
-          || aligned.some((g, i) => g !== first.swipes[i]);
-        first.swipes = aligned;
+        const activeIdx = shown >= 0 ? shown : 0;
+        first.swipes = greetings.slice();
+        first.swipes[activeIdx] = first.message;
         first.swipe_id = activeIdx;
-        // updateMessage is not operator-scoped (owner derived from chatId).
-        // On failure the read still serves the derived set.
-        if (changed) {
-          await chat.updateMessage(chatId, (messages[0] as ChatMessageDTO).id, { swipes: aligned, swipe_id: activeIdx })
-            .catch((e: unknown) => log.warn('initial-message swipes persist failed (read serves derived):', e instanceof Error ? e.message : String(e)));
-        }
       }
     } catch (err) {
       log.warn('initial-message swipes derive failed:', err instanceof Error ? err.message : String(err));
@@ -252,18 +243,46 @@ export async function handleGetVariablesSnapshot(
     // Prompt macros pass the context's message count, so a regenerated
     // reply does not see its own previous update.
     const messages = typeof messageCount === 'number' && messageCount >= 0 ? all.slice(0, messageCount) : all;
-    let card: CharacterDTO | null = null;
-    try {
-      card = await fetchChatCharacter(messages as ChatMessageDTO[], chatId, userId, chats, characters);
-    } catch (err) {
-      log.warn('character lookup failed:', err instanceof Error ? err.message : String(err));
-    }
-    const seed = await initvarSeedFor(card, userId);
-    return await computeVariablesSnapshot(messages, async () => greetingsOf(card), seed);
+    const { seed, greetings } = await replayContext(messages, chatId, userId, chats, characters);
+    return await computeVariablesSnapshot(messages, greetings, seed);
   } catch (err) {
     log.warn('getVariablesSnapshot failed:', err instanceof Error ? err.message : String(err));
     return emptyMvuData();
   }
+}
+
+// The lorebook seed and card greetings a replay of this chat needs.
+async function replayContext(
+  messages: unknown[], chatId: string, userId: string, chats: ChatsApi = api.chats, characters: CharactersApi = api.characters,
+): Promise<{ seed: Record<string, unknown> | undefined; greetings: () => Promise<string[]> }> {
+  let card: CharacterDTO | null = null;
+  try {
+    card = await fetchChatCharacter(messages as ChatMessageDTO[], chatId, userId, chats, characters);
+  } catch (err) {
+    log.warn('character lookup failed:', err instanceof Error ? err.message : String(err));
+  }
+  return { seed: await initvarSeedFor(card, userId), greetings: async () => greetingsOf(card) };
+}
+
+// MVU state per message for script runtimes (Mvu.getMvuData by message), and
+// for one reply its text and parsed commands, for the COMMAND_PARSED event.
+export interface MessageStates {
+  changes: MvuStateChange[];
+  count: number;
+  reply?: { content: string; commands: { type: string; args: string[]; full_match?: string; reason?: string }[] };
+}
+
+export async function handleGetMessageStates(chatId: string, userId: string, replyIndex?: number): Promise<MessageStates> {
+  const messages = await api.chat.getMessages(chatId);
+  const { seed, greetings } = await replayContext(messages, chatId, userId);
+  const changes = await computeMessageStates(messages, greetings, seed);
+  const out: MessageStates = { changes, count: messages.length };
+  const target = typeof replyIndex === 'number' ? messages[replyIndex] : undefined;
+  if (target) {
+    const content = resolveActiveContent(target);
+    out.reply = { content, commands: extractCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
+  }
+  return out;
 }
 
 export async function handleSetChatMessage(
