@@ -10,6 +10,18 @@ const TEXT_SELECTORS = ['[class*="_prose_"]', '[class*="_content_"]'];
 const BLOCK_SELECTOR = '[class*="_bubble_"]';
 const MARK = 'data-vishrun-st-alias';
 const ROLE_ATTRS = ['is_user', 'is_system'] as const;
+
+// ST's #chat is the scrolling box that ends above the message input. Here the
+// list scrolls under a floating composer, so #chat reports that box: the
+// message list's area down to the top of the composer. Only this element's
+// own getBoundingClientRect is replaced; clearStAlias restores it.
+function stChatRect(this: Element): DOMRect {
+  const list = this.closest('[data-component="MessageList"]');
+  const r = list ? list.getBoundingClientRect() : Object.getPrototypeOf(this).getBoundingClientRect.call(this) as DOMRect;
+  const input = this.ownerDocument.querySelector('[data-component="InputArea"]');
+  const bottom = input ? Math.min(r.bottom, input.getBoundingClientRect().top) : r.bottom;
+  return new (this.ownerDocument.defaultView as unknown as { DOMRect: typeof DOMRect }).DOMRect(r.left, r.top, r.width, Math.max(0, bottom - r.top));
+}
 const PRE_MARK = 'data-vishrun-st-pre';
 /** Bumped on a row whenever its text is re-rendered with new fenced blocks. */
 export const RENDER_MARK = 'data-vishrun-st-render';
@@ -51,6 +63,7 @@ export function applyStAlias(doc: Document = document, roleOf?: RoleOf): Element
   if (list && !list.id && !doc.getElementById('chat')) {
     list.id = 'chat';
     list.setAttribute(MARK, '');
+    Object.defineProperty(list, 'getBoundingClientRect', { value: stChatRect, configurable: true });
   }
   // ST's #sheld is the column around the chat: here, above the scrolling list.
   const column = list?.parentElement?.parentElement;
@@ -85,7 +98,11 @@ export function applyStAlias(doc: Document = document, roleOf?: RoleOf): Element
 }
 
 export function clearStAlias(doc: Document = document): void {
-  for (const el of doc.querySelectorAll(`[${MARK}]`)) { el.removeAttribute('id'); el.removeAttribute(MARK); }
+  for (const el of doc.querySelectorAll(`[${MARK}]`)) {
+    el.removeAttribute('id');
+    el.removeAttribute(MARK);
+    delete (el as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+  }
   for (const row of doc.querySelectorAll(`${ROW_SELECTOR}.mes`)) {
     row.classList.remove('mes');
     row.removeAttribute('mesid');

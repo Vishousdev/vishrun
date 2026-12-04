@@ -13,6 +13,26 @@ test('st alias: rows get is_user / is_system like SillyTavern, and clear removes
   expect(doc.querySelectorAll('[is_user], [is_system]').length).toBe(0);
 });
 
+test('st alias: #chat reports the message list down to the composer, like SillyTavern, until cleared', () => {
+  const win = new Window();
+  const doc = win.document as unknown as Document;
+  doc.body.innerHTML = `
+    <div data-component="MessageList" id="ml"><div class="_virtualSpace_x">
+      <div data-message-id="a" data-message-index="0"><div class="_content_x"><div class="_prose_x">hi</div></div></div>
+    </div></div>
+    <div data-component="InputArea" id="ia"></div>`;
+  const box = (top: number, bottom: number) => () => new win.DOMRect(0, top, 500, bottom - top) as unknown as DOMRect;
+  (doc.getElementById('ml') as unknown as { getBoundingClientRect: unknown }).getBoundingClientRect = box(40, 900);
+  (doc.getElementById('ia') as unknown as { getBoundingClientRect: unknown }).getBoundingClientRect = box(800, 900);
+  applyStAlias(doc);
+  const chat = doc.getElementById('chat')!;
+  expect(chat.getAttribute('class')).toBe('_virtualSpace_x');
+  const r = chat.getBoundingClientRect();
+  expect([r.top, r.bottom, r.width]).toEqual([40, 800, 500]);
+  clearStAlias(doc);
+  expect(Object.prototype.hasOwnProperty.call(doc.querySelector('._virtualSpace_x'), 'getBoundingClientRect')).toBe(false);
+});
+
 test('st alias: rows without known messages get no role yet', () => {
   const doc = makeDoc();
   applyStAlias(doc, () => null);
