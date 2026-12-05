@@ -93,7 +93,7 @@ function shapeFromSnapshot(
       is_hidden: msg.is_hidden,
       swipe_id: msg.swipe_id,
       swipes,
-      swipes_data: swipes.map(() => ({})),
+      swipes_data: swipes.map((_, k) => (k === msg.swipe_id ? msg.data : {})),
       swipes_info: swipes.map(() => ({})),
     };
   }

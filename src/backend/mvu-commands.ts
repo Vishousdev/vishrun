@@ -8,7 +8,8 @@
 // and must end with ");". Mirrors MagVarUpdate's update_variables.ts without
 // its schema checks.
 
-export type CommandType = 'set' | 'insert' | 'remove' | 'add';
+// move comes only from JSON Patch.
+export type CommandType = 'set' | 'insert' | 'remove' | 'add' | 'move';
 
 export interface MvuCommand {
   type: CommandType;
@@ -17,6 +18,8 @@ export interface MvuCommand {
   // As MVU reports them to COMMAND_PARSED listeners.
   full_match?: string;
   reason?: string;
+  // Set on JSON Patch ops, which apply with their own rules (mvu-json-patch).
+  patch?: unknown;
 }
 
 type Obj = Record<string, unknown>;
@@ -334,6 +337,9 @@ export function applyCommand(stat: Obj, cmd: MvuCommand): CommandResult {
       setIn(stat, segs, created);
       return { ok: true };
     }
+    // JSON Patch ops apply through mvu-json-patch.
+    case 'move':
+      return { ok: false, reason: 'json-patch-only' };
     case 'remove': {
       if (cmd.args.length === 1 && segs.length > 0 && /^\d+$/.test(segs[segs.length - 1])) {
         const container = getIn(stat, segs.slice(0, -1));

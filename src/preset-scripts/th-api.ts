@@ -14,7 +14,7 @@ import { resolveMacrosBatch } from '../core/macro-resolver';
 import { cardGreetings, greetingSwipes } from '../core/greetings';
 import { getActiveCard } from '../state/active-card';
 import { createMvuHelpers, MVU_EVENTS } from '../render/mvu-shim';
-import { messageIndex, mvuAt, type MvuStateChange } from './mvu-states';
+import { messageData, messageIndex, mvuAt, type MvuStateChange } from './mvu-states';
 import type { MvuData } from '../core/mvu-data';
 import type { MessageStates } from '../backend/th-helpers';
 
@@ -493,10 +493,11 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
       if (!m) continue;
       const r = m.is_user ? 'user' : m.role === 'system' ? 'system' : 'assistant';
       if (role !== 'all' && role !== r) continue;
-      const row: Record<string, unknown> = { message_id: i, name: m.name ?? '', role: r, is_hidden: m.hidden === true, message: m.content, data: {}, extra: {} };
+      const data = messageData(state.mvu.changes, i);
+      const row: Record<string, unknown> = { message_id: i, name: m.name ?? '', role: r, is_hidden: m.hidden === true, message: m.content, data, extra: {} };
       if (withSwipes) {
         Object.assign(row, greetingSwipes(i, m.is_user, m.content, greetings));
-        row.swipes_data = (row.swipes as string[]).map(() => ({}));
+        row.swipes_data = (row.swipes as string[]).map((_, k) => (k === row.swipe_id ? data : {}));
       }
       out.push(row);
     }

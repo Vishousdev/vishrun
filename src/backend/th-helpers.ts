@@ -2,9 +2,9 @@ import type { CharacterDTO, ChatMessageDTO, SpindleAPI } from 'lumiverse-spindle
 import { api } from './common';
 import { cardGreetings, greetingIndex } from '../core/greetings';
 import { cachedCard } from './card-cache';
-import { computeMessageStates, computeVariablesSnapshot, emptyMvuData, resolveActiveContent, type MvuData, type MvuStateChange } from './mvu-parser';
-import { extractCommands } from './mvu-commands';
+import { computeMessageStates, computeVariablesSnapshot, emptyMvuData, messageCommands, resolveActiveContent, type MvuData, type MvuStateChange } from './mvu-parser';
 import { initvarFromEntries, type InitvarEntry } from './mvu-initvar';
+import { messageData } from '../preset-scripts/mvu-states';
 
 const LOG_PREFIX = '[vishrun:th-helpers]';
 const log = {
@@ -214,6 +214,16 @@ export async function handleGetMessagesSnapshot(
       log.warn('initial-message swipes derive failed:', err instanceof Error ? err.message : String(err));
     }
   }
+  // JSR's per-message data: each message's MVU variables.
+  try {
+    const card = await fetchChatCharacter(messages as ChatMessageDTO[], chatId, userId, chats, characters);
+    if (!mayUseMvu(messages, card)) return snapshot;
+    const { seed, greetings } = await replayContext(messages, chatId, userId, chats, characters);
+    const changes = await computeMessageStates(messages, greetings, seed);
+    snapshot.forEach((m, i) => { m.data = messageData(changes, i); });
+  } catch (err) {
+    log.warn('message data failed:', err instanceof Error ? err.message : String(err));
+  }
   return snapshot;
 }
 
@@ -250,6 +260,15 @@ export async function handleGetVariablesSnapshot(
   }
 }
 
+// Chats without MVU markup or an [initvar] lorebook entry skip the replay and
+// its lorebook read. The card's embedded lorebook stands in for the attached one.
+const MVU_MARKUP = /<(?:updatevariable|initvar|json_?patch)\b/i;
+export function mayUseMvu(messages: unknown[], card: CharacterDTO | null): boolean {
+  if (messages.some((m) => MVU_MARKUP.test(resolveActiveContent(m as Parameters<typeof resolveActiveContent>[0])))) return true;
+  const book = card?.extensions?.character_book as { entries?: Array<{ comment?: unknown; name?: unknown }> } | undefined;
+  return (book?.entries ?? []).some((e) => /\[initvar\]/i.test(String(e.comment ?? e.name ?? '')));
+}
+
 // The lorebook seed and card greetings a replay of this chat needs.
 async function replayContext(
   messages: unknown[], chatId: string, userId: string, chats: ChatsApi = api.chats, characters: CharactersApi = api.characters,
@@ -279,7 +298,7 @@ export async function handleGetMessageStates(chatId: string, userId: string, rep
   const target = typeof replyIndex === 'number' ? messages[replyIndex] : undefined;
   if (target) {
     const content = resolveActiveContent(target);
-    out.reply = { content, commands: extractCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
+    out.reply = { content, commands: messageCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
   }
   return out;
 }
