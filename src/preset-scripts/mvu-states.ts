@@ -21,3 +21,10 @@ export function mvuAt(changes: MvuStateChange[], index: number): MvuData | null 
   }
   return found ? structuredClone(found.data) : null;
 }
+
+// JSR's message `data` (variables of the shown swipe): the MVU state at that
+// message, or {} while there is none, as for a chat without MVU.
+export function messageData(changes: MvuStateChange[], index: number): Record<string, unknown> {
+  const s = mvuAt(changes, index);
+  return s && s.stat_data && typeof s.stat_data === 'object' && Object.keys(s.stat_data).length > 0 ? s : {};
+}

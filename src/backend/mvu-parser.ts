@@ -7,7 +7,8 @@
 // over a later hand edit of that message's commands, as in MVU until its
 // "reprocess variables" is used.
 
-import { applyCommand, extractCommands } from './mvu-commands';
+import { applyCommand, extractCommands, type MvuCommand } from './mvu-commands';
+import { applyPatchOp, extractPatchCommands, type PatchOp } from './mvu-json-patch';
 import { mergeInitvar, parseString } from './mvu-initvar';
 import { VSH_VISHRUN_DIAG } from '../core/diagnostics';
 
@@ -88,13 +89,22 @@ function hashStripped(s: string): number {
   return fnv1a(s.replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi, ''));
 }
 
+// A message's update commands, _.set style and JSON Patch, in text order.
+export function messageCommands(content: string): MvuCommand[] {
+  return [...extractCommands(content), ...extractPatchCommands(content)].sort((a, b) => a.index - b.index);
+}
+
 // Applies one message's variable markup to `state` in place. False when the
 // message has none.
 export function applyMessage(state: MvuData, content: string, messageId: string | null = null): boolean {
   const init = extractInitvar(content);
   if (init) state.stat_data = init;
-  const commands = extractCommands(content);
+  const commands = messageCommands(content);
   for (const cmd of commands) {
+    if (cmd.patch) {
+      applyPatchOp(state.stat_data, cmd.patch as PatchOp);
+      continue;
+    }
     const r = applyCommand(state.stat_data, cmd);
     if (!r.ok && VSH_VISHRUN_DIAG) {
       console.log('[vishrun:mvu-parser] command skipped', JSON.stringify({ messageId, type: cmd.type, args: cmd.args, reason: r.reason }));

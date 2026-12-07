@@ -2979,6 +2979,10 @@ function mvuAt(changes, index) {
   }
   return found ? structuredClone(found.data) : null;
 }
+function messageData(changes, index) {
+  const s = mvuAt(changes, index);
+  return s && s.stat_data && typeof s.stat_data === "object" && Object.keys(s.stat_data).length > 0 ? s : {};
+}
 
 // src/preset-scripts/th-api.ts
 var TAVERN_EVENTS = {
@@ -3387,10 +3391,11 @@ function buildThApi(state, script, win) {
       const r = m.is_user ? "user" : m.role === "system" ? "system" : "assistant";
       if (role !== "all" && role !== r)
         continue;
-      const row = { message_id: i, name: m.name ?? "", role: r, is_hidden: m.hidden === true, message: m.content, data: {}, extra: {} };
+      const data = messageData(state.mvu.changes, i);
+      const row = { message_id: i, name: m.name ?? "", role: r, is_hidden: m.hidden === true, message: m.content, data, extra: {} };
       if (withSwipes) {
         Object.assign(row, greetingSwipes(i, m.is_user, m.content, greetings));
-        row.swipes_data = row.swipes.map(() => ({}));
+        row.swipes_data = row.swipes.map((_, k) => k === row.swipe_id ? data : {});
       }
       out.push(row);
     }

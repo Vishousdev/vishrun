@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { messageIndex, mvuAt } from './mvu-states';
+import { messageData, messageIndex, mvuAt } from './mvu-states';
 
 const changes = [
   { index: 0, data: { stat_data: { hp: 10 } } },
@@ -31,4 +31,10 @@ test('message ids follow JSR', () => {
   expect(messageIndex(-6, 5, 3)).toBeNull();
   expect(messageIndex('x', 5, 3)).toBeNull();
   expect(messageIndex('latest', 0, -1)).toBeNull();
+});
+
+test('message data is the MVU state, or {} while there is none', () => {
+  expect(messageData(changes, 3)).toEqual({ stat_data: { hp: 7 } });
+  expect(messageData([], 0)).toEqual({});
+  expect(messageData([{ index: 0, data: { stat_data: {} } }], 2)).toEqual({});
 });

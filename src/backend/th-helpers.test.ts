@@ -1,5 +1,5 @@
 import { test, expect, mock } from 'bun:test';
-import { handleGetMessagesSnapshot, handleGetVariablesSnapshot, handleSetChatMessage } from './th-helpers';
+import { handleGetMessagesSnapshot, handleGetVariablesSnapshot, handleSetChatMessage, mayUseMvu } from './th-helpers';
 
 function makeMessages(specs: Array<{ id?: string; content: string; swipes?: string[]; swipeId?: number; isUser?: boolean; extra?: Record<string, unknown> }>) {
   return specs.map((s, i) => ({
@@ -408,4 +408,39 @@ test('handleGetMessagesSnapshot re-derives a stored set of card greetings in Sil
   expect(snap[0].swipes).toEqual(['Home', 'A']);
   expect(snap[0].swipe_id).toBe(1);
   expect(chatApi.updates.length).toBe(0);
+});
+
+test('a greeting id naming a missing card falls back to the chat character', async () => {
+  const chatApi = makeChatApi(makeMessages([{ content: 'g', swipes: [], extra: { greeting_character_id: 'gone' } }]));
+  const chats = { get: async () => ({ character_id: 'char-1' }) };
+  const characters = { get: async (id: string) => (id === 'char-1' ? { first_mes: 'g', alternate_greetings: ['a1'] } : null) };
+  const snap = await handleGetMessagesSnapshot(
+    'chat-1', 'user-1', chatApi.chat,
+    chats as unknown as import('lumiverse-spindle-types').SpindleAPI['chats'],
+    characters as unknown as import('lumiverse-spindle-types').SpindleAPI['characters'],
+  );
+  expect(snap[0].swipes).toEqual(['g', 'a1']);
+});
+
+test('message data carries each message\'s MVU variables, {} without MVU', async () => {
+  const fakeChars = makeCharApi({ first_mes: 'g' });
+  const mvu = makeChatApi(makeMessages([
+    { content: '<UpdateVariable><initvar>\nw:\n  day: 1\n</initvar></UpdateVariable>' },
+    { content: 'hi', isUser: true },
+    { content: "<UpdateVariable><JSONPatch>[{\"op\":\"replace\",\"path\":\"/w/day\",\"value\":2}]</JSONPatch></UpdateVariable>" },
+  ]));
+  const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', mvu.chat, fakeChars.chats, fakeChars.characters);
+  expect(snap.map((m) => m.data)).toEqual([{ stat_data: { w: { day: 1 } } }, { stat_data: { w: { day: 1 } } }, { stat_data: { w: { day: 2 } } }]);
+  const plain = makeChatApi(makeMessages([{ content: 'g' }, { content: 'hello' }]));
+  const plainSnap = await handleGetMessagesSnapshot('chat-1', 'user-1', plain.chat, fakeChars.chats, fakeChars.characters);
+  expect(plainSnap.map((m) => m.data)).toEqual([{}, {}]);
+});
+
+test('chats without MVU markup or an [initvar] entry skip the replay', () => {
+  const plain = [{ content: 'hello' }];
+  expect(mayUseMvu(plain, null)).toBe(false);
+  expect(mayUseMvu([{ content: 'x <UpdateVariable>_.set("a",1);</UpdateVariable>' }], null)).toBe(true);
+  expect(mayUseMvu([{ content: '<JSONPatch>[]</JSONPatch>' }], null)).toBe(true);
+  const card = { extensions: { character_book: { entries: [{ comment: '[initvar] start' }] } } } as unknown as import('lumiverse-spindle-types').CharacterDTO;
+  expect(mayUseMvu(plain, card)).toBe(true);
 });

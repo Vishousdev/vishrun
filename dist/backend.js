@@ -5391,6 +5391,8 @@ function applyCommand(stat, cmd) {
       setIn(stat, segs, created);
       return { ok: true };
     }
+    case "move":
+      return { ok: false, reason: "json-patch-only" };
     case "remove": {
       if (cmd.args.length === 1 && segs.length > 0 && /^\d+$/.test(segs[segs.length - 1])) {
         const container = getIn(stat, segs.slice(0, -1));
@@ -5426,6 +5428,155 @@ function applyCommand(stat, cmd) {
       }
       return { ok: false, reason: "not-a-collection" };
     }
+  }
+}
+
+// src/backend/mvu-json-patch.ts
+var BLOCK_RE = /<(json_?patch)>([\s\S]*?)<\/\1>/gi;
+var isCollection2 = (v) => v !== null && typeof v === "object";
+function pointerSegments(pointer) {
+  if (!pointer)
+    return [];
+  const body = pointer.startsWith("/") ? pointer.slice(1) : pointer;
+  return body.split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+}
+function bracketPath(segs) {
+  return segs.map((s) => `["${s.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"]`).join("");
+}
+function stripFence(s) {
+  return s.trim().replace(/^```(?:json5?|ya?ml)?\s*/i, "").replace(/\s*```$/, "").trim();
+}
+function isOps(v) {
+  return Array.isArray(v) && v.every((o) => !!o && typeof o === "object" && !Array.isArray(o) && typeof o.op === "string" && (typeof o.path === "string" || o.op === "move" && typeof o.to === "string"));
+}
+function parsePatchList(raw) {
+  const text = stripFence(raw);
+  for (const attempt of [text, text.replace(/\}\s*(?=\{)/g, "},")]) {
+    for (const parse of [JSON.parse, dist_default.parse]) {
+      try {
+        const v = parse(attempt);
+        if (isOps(v))
+          return v;
+      } catch {}
+    }
+  }
+  return null;
+}
+function reported(o, index) {
+  const segs = pointerSegments(o.path ?? o.to);
+  const path = bracketPath(segs);
+  const value = JSON.stringify(o.value);
+  const base = { index, full_match: JSON.stringify(o), reason: "json_patch", patch: o };
+  switch (o.op) {
+    case "replace":
+      return { ...base, type: "set", args: [path, value] };
+    case "delta":
+      return { ...base, type: "add", args: [path, value] };
+    case "add":
+    case "insert": {
+      const key = segs[segs.length - 1] ?? "";
+      return { ...base, type: "insert", args: [bracketPath(segs.slice(0, -1)), /^\d+$/.test(key) ? key : JSON.stringify(key), value] };
+    }
+    case "remove":
+      return { ...base, type: "remove", args: [path] };
+    case "move":
+      return { ...base, type: "move", args: [bracketPath(pointerSegments(o.from)), path] };
+    default:
+      return null;
+  }
+}
+function extractPatchCommands(text) {
+  if (!/<json_?patch>/i.test(text))
+    return [];
+  const visible = maskThinking(text);
+  const out = [];
+  BLOCK_RE.lastIndex = 0;
+  let m;
+  while ((m = BLOCK_RE.exec(visible)) !== null) {
+    const ops = parsePatchList(text.slice(m.index + m[1].length + 2, m.index + m[0].length - m[1].length - 3));
+    for (const o of ops ?? []) {
+      const cmd = reported(o, m.index);
+      if (cmd)
+        out.push(cmd);
+    }
+  }
+  return out;
+}
+function getIn2(root, segs) {
+  let cur = root;
+  for (const s of segs) {
+    if (!isCollection2(cur))
+      return;
+    cur = cur[s];
+  }
+  return cur;
+}
+function setIn2(root, segs, value) {
+  let cur = root;
+  for (let i = 0;i < segs.length - 1; i++) {
+    if (!isCollection2(cur[segs[i]]))
+      cur[segs[i]] = /^\d+$/.test(segs[i + 1]) ? [] : {};
+    cur = cur[segs[i]];
+  }
+  cur[segs[segs.length - 1]] = value;
+}
+function removeIn(root, segs) {
+  const parent = getIn2(root, segs.slice(0, -1));
+  const key = segs[segs.length - 1];
+  if (Array.isArray(parent) && /^\d+$/.test(key)) {
+    if (Number(key) >= parent.length)
+      return false;
+    parent.splice(Number(key), 1);
+    return true;
+  }
+  if (!isCollection2(parent) || !Object.prototype.hasOwnProperty.call(parent, key))
+    return false;
+  delete parent[key];
+  return true;
+}
+var clone = (v) => v === undefined ? v : JSON.parse(JSON.stringify(v));
+function applyPatchOp(stat, o) {
+  const segs = pointerSegments(o.path ?? o.to);
+  if (segs.length === 0)
+    return false;
+  switch (o.op) {
+    case "replace":
+      setIn2(stat, segs, clone(o.value));
+      return true;
+    case "delta": {
+      const cur = getIn2(stat, segs);
+      const delta = typeof o.value === "string" && o.value.trim() !== "" ? Number(o.value) : o.value;
+      if (typeof cur !== "number" || typeof delta !== "number" || !Number.isFinite(delta))
+        return false;
+      setIn2(stat, segs, parseFloat((cur + delta).toPrecision(12)));
+      return true;
+    }
+    case "add":
+    case "insert": {
+      const parent = getIn2(stat, segs.slice(0, -1));
+      const key = segs[segs.length - 1];
+      if (Array.isArray(parent) && (key === "-" || /^\d+$/.test(key))) {
+        if (key === "-")
+          parent.push(clone(o.value));
+        else
+          parent.splice(Number(key), 0, clone(o.value));
+        return true;
+      }
+      setIn2(stat, segs, clone(o.value));
+      return true;
+    }
+    case "remove":
+      return removeIn(stat, segs);
+    case "move": {
+      const from = pointerSegments(o.from);
+      const value = getIn2(stat, from);
+      if (from.length === 0 || value === undefined || !removeIn(stat, from))
+        return false;
+      setIn2(stat, segs, value);
+      return true;
+    }
+    default:
+      return false;
   }
 }
 
@@ -5540,12 +5691,19 @@ function fnv1a(s) {
 function hashStripped(s) {
   return fnv1a(s.replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi, ""));
 }
+function messageCommands(content) {
+  return [...extractCommands(content), ...extractPatchCommands(content)].sort((a, b) => a.index - b.index);
+}
 function applyMessage(state, content, messageId = null) {
   const init = extractInitvar(content);
   if (init)
     state.stat_data = init;
-  const commands = extractCommands(content);
+  const commands = messageCommands(content);
   for (const cmd of commands) {
+    if (cmd.patch) {
+      applyPatchOp(state.stat_data, cmd.patch);
+      continue;
+    }
     const r = applyCommand(state.stat_data, cmd);
     if (!r.ok && VSH_VISHRUN_DIAG) {
       console.log("[vishrun:mvu-parser] command skipped", JSON.stringify({ messageId, type: cmd.type, args: cmd.args, reason: r.reason }));
@@ -5603,6 +5761,21 @@ async function replay(messages, recoveryFetcher, seed, after) {
   return state;
 }
 
+// src/preset-scripts/mvu-states.ts
+function mvuAt(changes, index) {
+  let found = null;
+  for (const c of changes) {
+    if (c.index > index)
+      break;
+    found = c;
+  }
+  return found ? structuredClone(found.data) : null;
+}
+function messageData(changes, index) {
+  const s = mvuAt(changes, index);
+  return s && s.stat_data && typeof s.stat_data === "object" && Object.keys(s.stat_data).length > 0 ? s : {};
+}
+
 // src/backend/th-helpers.ts
 var LOG_PREFIX = "[vishrun:th-helpers]";
 var log = {
@@ -5652,18 +5825,15 @@ function shapeSnapshotMessage(msg) {
 }
 async function fetchChatCharacter(messages, chatId, userId, chats, characters) {
   const msg0 = messages[0];
-  let charId = null;
   const fromExtra = msg0?.extra?.character_id ?? msg0?.extra?.greeting_character_id;
   if (typeof fromExtra === "string" && fromExtra.length > 0) {
-    charId = fromExtra;
-  } else {
-    const chatDto = await chats.get(chatId, userId);
-    if (chatDto && typeof chatDto.character_id === "string")
-      charId = chatDto.character_id;
+    const card = await cachedCard(fromExtra, userId, characters);
+    if (card)
+      return card;
   }
-  if (!charId)
-    return null;
-  return cachedCard(charId, userId, characters);
+  const chatDto = await chats.get(chatId, userId);
+  const charId = chatDto && typeof chatDto.character_id === "string" ? chatDto.character_id : null;
+  return charId ? cachedCard(charId, userId, characters) : null;
 }
 function greetingsOf(card) {
   if (!card)
@@ -5716,6 +5886,18 @@ async function handleGetMessagesSnapshot(chatId, userId, chat = api.chat, chats 
       log.warn("initial-message swipes derive failed:", err instanceof Error ? err.message : String(err));
     }
   }
+  try {
+    const card = await fetchChatCharacter(messages, chatId, userId, chats, characters);
+    if (!mayUseMvu(messages, card))
+      return snapshot;
+    const { seed, greetings } = await replayContext(messages, chatId, userId, chats, characters);
+    const changes = await computeMessageStates(messages, greetings, seed);
+    snapshot.forEach((m, i) => {
+      m.data = messageData(changes, i);
+    });
+  } catch (err) {
+    log.warn("message data failed:", err instanceof Error ? err.message : String(err));
+  }
   return snapshot;
 }
 async function handleGetVariablesSnapshot(chatId, userId, chat = api.chat, chats = api.chats, characters = api.characters, messageCount) {
@@ -5728,6 +5910,13 @@ async function handleGetVariablesSnapshot(chatId, userId, chat = api.chat, chats
     log.warn("getVariablesSnapshot failed:", err instanceof Error ? err.message : String(err));
     return emptyMvuData();
   }
+}
+var MVU_MARKUP = /<(?:updatevariable|initvar|json_?patch)\b/i;
+function mayUseMvu(messages, card) {
+  if (messages.some((m) => MVU_MARKUP.test(resolveActiveContent(m))))
+    return true;
+  const book = card?.extensions?.character_book;
+  return (book?.entries ?? []).some((e) => /\[initvar\]/i.test(String(e.comment ?? e.name ?? "")));
 }
 async function replayContext(messages, chatId, userId, chats = api.chats, characters = api.characters) {
   let card = null;
@@ -5746,7 +5935,7 @@ async function handleGetMessageStates(chatId, userId, replyIndex) {
   const target = typeof replyIndex === "number" ? messages[replyIndex] : undefined;
   if (target) {
     const content = resolveActiveContent(target);
-    out.reply = { content, commands: extractCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
+    out.reply = { content, commands: messageCommands(content).map(({ type, args, full_match, reason }) => ({ type, args, full_match, reason })) };
   }
   return out;
 }
