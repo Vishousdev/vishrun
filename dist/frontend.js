@@ -1324,6 +1324,70 @@ if(document.body)scan(document.body);else document.addEventListener('DOMContentL
 })();</script>`;
 }
 
+// src/render/avatar-css.ts
+var CHAR_RE = /(?<![\w-])char[-_]avatar(?![\w-])/;
+var USER_RE = /(?<![\w-])user[-_]avatar(?![\w-])/;
+function avatarClasses(html) {
+  return { char: CHAR_RE.test(html), user: USER_RE.test(html) };
+}
+function avatarRules(charUrl, userUrl) {
+  const rules = [];
+  if (userUrl)
+    rules.push(`.user_avatar,.user-avatar{background-image:url('${userUrl}')}`);
+  if (charUrl)
+    rules.push(`.char_avatar,.char-avatar{background-image:url('${charUrl}')}`);
+  return rules.length ? `<style>${rules.join("")}</style>` : "";
+}
+function loadAsBlobUrl(src) {
+  return new Promise((resolve) => {
+    const img = new Image;
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext("2d")?.drawImage(img, 0, 0);
+        canvas.toBlob((b) => resolve(b ? URL.createObjectURL(b) : null), "image/webp", 0.9);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+var cache = new Map;
+function avatarUrl(kind, src) {
+  const hit = cache.get(kind);
+  if (hit?.src === src)
+    return hit.url;
+  if (hit)
+    hit.url.then((u) => {
+      if (u)
+        URL.revokeObjectURL(u);
+    });
+  const url = loadAsBlobUrl(src);
+  cache.set(kind, { src, url });
+  return url;
+}
+function activePersonaId(ctx) {
+  try {
+    const id = ctx.state?.get("persona.activeId");
+    return typeof id === "string" && id ? id : null;
+  } catch {
+    return null;
+  }
+}
+async function avatarStyle(html, characterId, ctx) {
+  const used = avatarClasses(html);
+  const personaId = used.user ? activePersonaId(ctx) : null;
+  const [charUrl, userUrl] = await Promise.all([
+    used.char && characterId ? avatarUrl("char", `/api/v1/characters/${encodeURIComponent(characterId)}/avatar?size=lg`) : null,
+    personaId ? avatarUrl("user", `/api/v1/personas/${encodeURIComponent(personaId)}/avatar?size=lg`) : null
+  ]);
+  return avatarRules(charUrl, userUrl);
+}
+
 // src/core/diagnostics.ts
 var VSH_VISHRUN_DIAG = false;
 
@@ -1736,9 +1800,9 @@ function selectFontEntries(entries, usages) {
 }
 
 // src/render/font-cache.ts
-var cache = new Map;
+var cache2 = new Map;
 function fontBlobUrl(url, ctx, fetchFont = fetchFontViaBackend) {
-  const hit = cache.get(url);
+  const hit = cache2.get(url);
   if (hit)
     return hit;
   const pending = fetchFont(url, ctx).then(({ body, contentType }) => {
@@ -1748,10 +1812,10 @@ function fontBlobUrl(url, ctx, fetchFont = fetchFontViaBackend) {
       bytes[i] = bin.charCodeAt(i);
     return URL.createObjectURL(new Blob([bytes], { type: contentType }));
   });
-  cache.set(url, pending);
+  cache2.set(url, pending);
   pending.catch(() => {
-    if (cache.get(url) === pending)
-      cache.delete(url);
+    if (cache2.get(url) === pending)
+      cache2.delete(url);
   });
   return pending;
 }
@@ -4430,7 +4494,7 @@ function extractScriptBodies(html) {
   }
   return combined;
 }
-var cache2 = new WeakMap;
+var cache3 = new WeakMap;
 var stringCache = new Map;
 var STRING_CACHE_MAX = 256;
 function classifyWidgetEnvironment(html) {
@@ -5204,7 +5268,7 @@ async function injectShimsAndSizeReporter(html, ctx, iframeCtx) {
   const withFonts = await transformHtmlForExternalStylesheets(withExternalScripts, ctx);
   const withoutCdnJQuery = shouldInjectJQuery(iframeCtx.env) ? stripCdnJQuery(withFonts) : withFonts;
   const stripped = rewriteCssExternalUrls(stripExternalAudioSrc(stripExternalImageSrc(withoutCdnJQuery)));
-  const head = buildHeadInjection(iframeCtx);
+  const head = await avatarStyle(html, getActiveCard()?.characterId ?? null, ctx) + buildHeadInjection(iframeCtx);
   const withHead = injectIntoHead(headIntoBody(stripped), head);
   const shell = buildSizeReporterShell();
   const closeBody = withHead.lastIndexOf("</body>");
@@ -6047,19 +6111,19 @@ function linearizeBubble(root) {
     text = text.slice(0, -1);
   return { text, offsetMap };
 }
-var cache3 = new WeakMap;
+var cache4 = new WeakMap;
 function getLinearizedBubble(root) {
   const tc = deepTextContent(root);
   const hash = quickHash(tc);
-  const cached = cache3.get(root);
+  const cached = cache4.get(root);
   if (cached && cached.hash === hash)
     return cached.result;
   const result = linearizeBubble(root);
-  cache3.set(root, { hash, result });
+  cache4.set(root, { hash, result });
   return result;
 }
 function invalidateLinearizedBubble(root) {
-  cache3.delete(root);
+  cache4.delete(root);
 }
 function quickHash(s) {
   let h = 2166136261;
