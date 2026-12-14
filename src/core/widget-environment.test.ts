@@ -213,3 +213,8 @@ test('window._ assignment does NOT escalate (not a member call)', () => {
 test('SillyTavern.chat usage gets the helpers shim', () => {
   expect(classifyWidgetEnvironment('<script>var ST=window.SillyTavern; ST.saveChat();</script>')).toBe('tavern-helpers-light');
 });
+
+test('a bundler alias of the lodash global -> tavern-mvu', () => {
+  expect(classifyWidgetEnvironment('<script>const l=Vue,r=_;var n=t.n(r);</script>')).toBe('tavern-mvu');
+  expect(classifyWidgetEnvironment('<script>list.map((_) => 1);</script>')).toBe('static');
+});

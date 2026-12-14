@@ -255,6 +255,8 @@ export async function transformHtmlForTailwind(
 const CDN_SCRIPT_HOSTS: ReadonlySet<string> = new Set([
   'unpkg.com',
   'cdn.jsdelivr.net',
+  // jsDelivr mirror many cards use.
+  'testingcf.jsdelivr.net',
   'cdnjs.cloudflare.com',
   'esm.sh',
   'esm.run',

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { vendoredIdFor } from './vendored-cdn';
+import { vendoredBodyFor, vendoredIdFor } from './vendored-cdn';
 
 test('card CDN URLs map to the bundled libraries', () => {
   expect(vendoredIdFor('https://cdn.tailwindcss.com')).toBe('tailwind');
@@ -36,4 +36,11 @@ test('other versions and hosts are not served', () => {
   expect(vendoredIdFor('https://unpkg.com/html2canvas@0.5.0/dist/html2canvas.min.js')).toBeNull();
   expect(vendoredIdFor('https://unpkg.com/dist/html2canvas.min.js')).toBeNull();
   expect(vendoredIdFor('https://cdn.tailwindcss.com.evil.com/')).toBeNull();
+});
+
+test('ES module URLs for gsap, pinia and async-wait-until map to their global builds', () => {
+  expect(vendoredIdFor('https://testingcf.jsdelivr.net/npm/gsap@3.15.0/+esm')).toBe('gsap');
+  expect(vendoredIdFor('https://cdn.jsdelivr.net/npm/pinia@3.0.4/+esm')).toBe('pinia');
+  expect(vendoredBodyFor('https://cdn.jsdelivr.net/npm/async-wait-until@2.0.31/+esm')).toContain('asyncWaitUntil');
+  expect(vendoredIdFor('https://unpkg.com/gsap@3.15.0/+esm')).toBeNull();
 });
