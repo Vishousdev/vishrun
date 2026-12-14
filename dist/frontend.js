@@ -685,6 +685,11 @@ function greetingIndex(content, greetings) {
 function greetingSwipes(index, isUser, content, greetings) {
   return index === 0 && !isUser && greetings.length > 1 ? { swipe_id: greetingIndex(content, greetings), swipes: [...greetings] } : { swipe_id: 0, swipes: [content] };
 }
+function swipeGreeting(entry, greetings) {
+  if (Number(entry.message_id) !== 0 || typeof entry.message === "string" || !Number.isInteger(entry.swipe_id))
+    return;
+  return greetings[entry.swipe_id];
+}
 
 // src/preset-scripts/rpc.ts
 var TIMEOUT_MS2 = 1e4;
@@ -2069,6 +2074,22 @@ function stChatRect() {
 var PRE_MARK = "data-vishrun-st-pre";
 var RENDER_MARK = "data-vishrun-st-render";
 var renders = 0;
+var ISLAND_SELECTOR = "[data-lumiverse-html-island]";
+var REDRAWN_MARK = "data-vishrun-st-redrawn";
+function hideRedrawnIslands(row) {
+  const doc = row.ownerDocument;
+  for (const island of row.querySelectorAll(ISLAND_SELECTOR)) {
+    const ids = [...island.shadowRoot?.children ?? []].map((el) => el.id).filter(Boolean);
+    const redrawn = ids.some((id) => {
+      const el = doc.getElementById(id);
+      return !!el && row.contains(el);
+    });
+    if (redrawn === island.hasAttribute(REDRAWN_MARK))
+      continue;
+    island.toggleAttribute(REDRAWN_MARK, redrawn);
+    island.style.display = redrawn ? "none" : "";
+  }
+}
 function wrapFencedCode(text) {
   let wrapped = 0;
   for (const code of [...text.children]) {
@@ -2138,6 +2159,7 @@ function applyStAlias(doc = document, roleOf) {
       if (wrapFencedCode(text) > 0)
         row.setAttribute(RENDER_MARK, String(++renders));
     }
+    hideRedrawnIslands(row);
   }
   return rows;
 }
@@ -2158,6 +2180,10 @@ function clearStAlias(doc = document) {
     el.classList.remove("mes_text", "mes_block");
   for (const pre of doc.querySelectorAll(`pre[${PRE_MARK}]`))
     pre.replaceWith(...pre.childNodes);
+  for (const island of doc.querySelectorAll(`[${REDRAWN_MARK}]`)) {
+    island.removeAttribute(REDRAWN_MARK);
+    island.style.display = "";
+  }
 }
 function watchStAlias(doc = document, onRows, roleOf) {
   let scheduled = false;
@@ -3631,6 +3657,9 @@ function buildThApi(state, script, win) {
           (m.is_hidden ? hide : show).push(target.id);
         if (typeof m.message === "string" && m.message !== target.content)
           await updateMessageContent(chatId, target.id, m.message);
+        const greeting = swipeGreeting(m, cardGreetings(getActiveCard()));
+        if (greeting !== undefined && greeting !== target.content)
+          await updateMessageContent(chatId, target.id, greeting);
       }
       if (hide.length)
         await presetRpc(ctx, "set_hidden", { chatId, messageIds: hide, hidden: true });
