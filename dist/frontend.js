@@ -477,7 +477,7 @@ function isTextAnchor(prefix) {
   return !/^[\p{L}\p{N}\s]/u.test(prefix);
 }
 var HTML_TAGS = new Set(("a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col " + "colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure footer form h1 h2 " + "h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark menu meta " + "meter nav noscript object ol optgroup option output p param picture pre progress q rp rt ruby s samp script " + "search section select slot small source span strong style sub summary sup table tbody td template textarea " + "tfoot th thead time title tr track u ul var video wbr font center svg math").split(" "));
-var OPEN_TAG_RE = /^\s*<([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[\s\S]*?"|'[\s\S]*?'|[^\s"'=<>`]+))?)*)\s*\/?>\s*$/;
+var OPEN_TAG_RE = /^\s*<([A-Za-z][\w-]*)((?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[\s\S]*?"|'[\s\S]*?'|[^\s"'=<>`]+))?)*)\s*\/?>\s*$/;
 var COMMENT_START_RE = /^\s*(?:\^\s*)?<!--/;
 function isStrippedTag(re) {
   if (COMMENT_START_RE.test(re.source.replace(/\\([^A-Za-z0-9])/g, "$1")))
@@ -1512,6 +1512,7 @@ async function transformHtmlForTailwind(html, ctx) {
 var CDN_SCRIPT_HOSTS = new Set([
   "unpkg.com",
   "cdn.jsdelivr.net",
+  "testingcf.jsdelivr.net",
   "cdnjs.cloudflare.com",
   "esm.sh",
   "esm.run",
@@ -1595,11 +1596,63 @@ function withJsrGlobalLibraries(html) {
   return tags + html;
 }
 
+// src/core/esm-imports.ts
+var ESM_HOSTS = new Set(["cdn.jsdelivr.net", "testingcf.jsdelivr.net"]);
+var ESM_LIBS = [
+  { id: "gsap", path: /^\/npm\/gsap@3(?:\.[\d.]+)?\/\+esm$/, named: "window", default: "window.gsap" },
+  { id: "pinia", path: /^\/npm\/pinia@3(?:\.[\d.]+)?\/\+esm$/, named: "window.Pinia", default: "window.Pinia" },
+  { id: "async-wait-until", path: /^\/npm\/async-wait-until@2(?:\.[\d.]+)?\/\+esm$/, named: "window.asyncWaitUntil", default: "window.asyncWaitUntil.default" }
+];
+function esmLibFor(url) {
+  try {
+    const u = new URL(url);
+    if (!ESM_HOSTS.has(u.host.toLowerCase()))
+      return null;
+    return ESM_LIBS.find((l) => l.path.test(u.pathname)) ?? null;
+  } catch {
+    return null;
+  }
+}
+var MODULE_RE = /(<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>)([\s\S]*?)(<\/script>)/gi;
+var IMPORT_RE = /\bimport\s*(?:([\w$]+)\s*,?\s*)?(?:\{([^}]*)\}|\*\s*as\s+([\w$]+))?\s*from\s*(['"])(https?:\/\/[^'"]+)\4\s*;?/g;
+function bindings(lib, def, named, ns) {
+  const out = [];
+  if (def)
+    out.push(`${def}=${lib.default}`);
+  if (ns)
+    out.push(`${ns}=${lib.named}`);
+  for (const spec of (named ?? "").split(",")) {
+    const m = /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(spec);
+    if (!m)
+      continue;
+    out.push(`${m[2] ?? m[1]}=${m[1] === "default" ? lib.default : `${lib.named}.${m[1]}`}`);
+  }
+  return out.length ? `const ${out.join(",")};` : "";
+}
+function rewriteEsmImports(html) {
+  if (html.indexOf("+esm") === -1)
+    return html;
+  return html.replace(MODULE_RE, (full, open, body, close) => {
+    const urls = [];
+    const next = body.replace(IMPORT_RE, (stmt, def, named, ns, _q, url) => {
+      const lib = esmLibFor(url);
+      if (!lib)
+        return stmt;
+      if (!urls.includes(url))
+        urls.push(url);
+      return bindings(lib, def, named, ns);
+    });
+    if (!urls.length)
+      return full;
+    return urls.map((u) => `<script src="${u}"></script>`).join("") + open + next + close;
+  });
+}
+
 // src/core/font-proxy.ts
 var MAX_DEPTH = 3;
 var LINK_RE = /<link\b[^>]*>/gi;
 var STYLE_BLOCK_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-var IMPORT_RE = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)[^;]*;?/gi;
+var IMPORT_RE2 = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)[^;]*;?/gi;
 var FONT_FACE_RE = /@font-face\s*\{([^}]*)\}/gi;
 var CSS_URL_RE = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
 var attr = (tag, name) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag)?.slice(1).find((v) => v !== undefined);
@@ -1654,7 +1707,7 @@ function parseFontFaces(css, base, remoteOnly = true) {
   return out;
 }
 function plainRules(css, base) {
-  return css.replace(FONT_FACE_RE, "").replace(IMPORT_RE, "").replace(CSS_URL_RE, (all, q, u) => {
+  return css.replace(FONT_FACE_RE, "").replace(IMPORT_RE2, "").replace(CSS_URL_RE, (all, q, u) => {
     const abs = absolute(u.trim(), base);
     return abs ? `url(${q}${abs}${q})` : all;
   }).replace(/<\/style/gi, "<\\/style");
@@ -1666,7 +1719,7 @@ function fetchSheet(url, fetchText, depth = 0) {
     return cached;
   const pending = (async () => {
     const css = await fetchText(url);
-    const children = depth < MAX_DEPTH ? [...css.matchAll(IMPORT_RE)].map((m) => absolute((m[2] ?? m[4]).trim(), url)).filter((u) => !!u) : [];
+    const children = depth < MAX_DEPTH ? [...css.matchAll(IMPORT_RE2)].map((m) => absolute((m[2] ?? m[4]).trim(), url)).filter((u) => !!u) : [];
     const parts = await Promise.all(children.map((c) => fetchSheet(c, fetchText, depth + 1).catch(() => ({ css: "", fonts: [] }))));
     return {
       css: parts.map((p) => p.css).join(`
@@ -1725,7 +1778,7 @@ async function transformHtmlForStylesheets(source, fetchText) {
   for (const block of new Set(blocks.map((m) => m[0]))) {
     let changed = block;
     const fonts = [];
-    for (const m of block.matchAll(IMPORT_RE)) {
+    for (const m of block.matchAll(IMPORT_RE2)) {
       const url = external((m[2] ?? m[4]).trim());
       if (!url)
         continue;
@@ -4500,6 +4553,7 @@ var MVU_TOKENS = [
   /\beventEmit\s*\(/
 ];
 var LODASH_TOKEN = /(?:^|[^a-zA-Z_$.\w])_\s*\.[a-zA-Z]/;
+var LODASH_ALIAS = /=\s*_\s*[;,]/;
 var JQUERY_TOKEN = /(?:^|[^a-zA-Z_$.\w])\$\s*\(/;
 var JQUERY_NAMED_TOKEN = /\bjQuery\s*[(.]/;
 var HELPERS_LIGHT_TOKENS = [
@@ -4543,7 +4597,7 @@ function classifyImpl(html) {
   if (!body)
     return "static";
   const hasMvu = MVU_TOKENS.some((re) => re.test(body));
-  const hasLodash = LODASH_TOKEN.test(body);
+  const hasLodash = LODASH_TOKEN.test(body) || LODASH_ALIAS.test(body);
   if (hasMvu || hasLodash)
     return "tavern-mvu";
   const hasJq = JQUERY_TOKEN.test(body) || JQUERY_NAMED_TOKEN.test(body);
@@ -5293,7 +5347,7 @@ function destroyWidgetIframe(iframe, reason = "unspecified") {
   iframe.remove();
 }
 async function injectShimsAndSizeReporter(html, ctx, iframeCtx) {
-  const withExternalScripts = await transformHtmlForExternalScripts(withJsrGlobalLibraries(replaceMinHeightVh(html)), ctx);
+  const withExternalScripts = await transformHtmlForExternalScripts(withJsrGlobalLibraries(rewriteEsmImports(replaceMinHeightVh(html))), ctx);
   const withFonts = await transformHtmlForExternalStylesheets(withExternalScripts, ctx);
   const withoutCdnJQuery = shouldInjectJQuery(iframeCtx.env) ? stripCdnJQuery(withFonts) : withFonts;
   const stripped = rewriteCssExternalUrls(stripExternalAudioSrc(stripExternalImageSrc(withoutCdnJQuery)));
