@@ -1144,9 +1144,7 @@ function parseSetvarChain(content) {
   return { pairs, strippedContent: kept.join(" | ").trim() };
 }
 
-// src/backend/message-content-processor.ts
-var EMPTY_REPLACEMENT = "_(variables updated)_";
-var SETVAR_RE2 = /\/(setvar|setchatvar|setgvar|setglobalvar)\b/i;
+// src/core/self-closing.ts
 var SELF_CLOSING_CUSTOM_RE = /<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*)?\s*\/>/g;
 function expandSelfClosingTags(content) {
   return content.replace(SELF_CLOSING_CUSTOM_RE, (_m, tag, attrs) => {
@@ -1154,6 +1152,10 @@ function expandSelfClosingTags(content) {
     return `<${tag}${a}></${tag}>`;
   });
 }
+
+// src/backend/message-content-processor.ts
+var EMPTY_REPLACEMENT = "_(variables updated)_";
+var SETVAR_RE2 = /\/(setvar|setchatvar|setgvar|setglobalvar)\b/i;
 async function processMessageContent(ctx, deps = {}) {
   const applySetvar = deps.applySetvarOp ?? applySetvarOp;
   const workingContent = expandSelfClosingTags(ctx.content);
@@ -1253,7 +1255,7 @@ function installDispatchSlashHandler() {
 }
 
 // src/core/greetings.ts
-var norm = (s) => String(s ?? "").replace(/\r\n?/g, `
+var norm = (s) => expandSelfClosingTags(String(s ?? "")).replace(/\r\n?/g, `
 `).trim();
 function cardGreetings(card) {
   if (!card)
@@ -5913,10 +5915,12 @@ async function handleGetMessagesSnapshot(chatId, userId, chat = api.chat, chats 
       const derived = first.swipes.length <= 1 || first.swipes.every((s) => greetingIndex(s, known) >= 0);
       if (greetings.length > 1 && derived) {
         const shown = greetingIndex(first.message, greetings);
-        const activeIdx = shown >= 0 ? shown : 0;
         first.swipes = greetings.slice();
-        first.swipes[activeIdx] = first.message;
-        first.swipe_id = activeIdx;
+        if (shown >= 0)
+          first.message = greetings[shown];
+        else
+          first.swipes[0] = first.message;
+        first.swipe_id = Math.max(shown, 0);
       }
     } catch (err) {
       log.warn("initial-message swipes derive failed:", err instanceof Error ? err.message : String(err));

@@ -88,17 +88,17 @@ export function mergeFlags(userFlags: string): string {
   return Array.from(set).join('');
 }
 
-// Self-closing tag detection on raw findRegex source string.
-// Matches `<TAG/>`, `<TAG />`, `<TAG attr="val"/>` where TAG starts uppercase.
-const SELF_CLOSING_RE = /^<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*)?\s*\/>$/;
+// Self-closing custom tags in a findRegex pattern: `<TAG/>`, `<TAG />`,
+// `<TAG attr="val"/>`, or regex-written `<TAG\s*\/\s*>`, TAG uppercase-first.
+const SELF_CLOSING_RE = /<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*?)?(?:\\s\*|\s)*\\?\/(?:\\s\*)?>/g;
 
-// Rewrite self-closing findRegex to paired form so the compiled regex
+// Rewrite self-closing tags in the pattern to paired form so the compiled regex
 // matches content after backend expansion (see expandSelfClosingTags).
 export function rewriteSelfClosingToPaired(src: string): string | null {
-  const m = src.match(SELF_CLOSING_RE);
-  if (!m) return null;
-  const attrs = m[2] ? m[2].trimEnd() : '';
-  return `<${m[1]}${attrs}></${m[1]}>`;
+  SELF_CLOSING_RE.lastIndex = 0;
+  if (!SELF_CLOSING_RE.test(src)) return null;
+  SELF_CLOSING_RE.lastIndex = 0;
+  return src.replace(SELF_CLOSING_RE, (_m, tag: string, attrs: string | undefined) => `<${tag}${attrs ? attrs.trimEnd() : ''}></${tag}>`);
 }
 
 /**
@@ -125,8 +125,9 @@ export function compileScripts(rawScripts: RawRegexScript[]): CompiledScript[] {
     if (!src || typeof src !== 'string') continue;
     const replace = stripCodeFence(s.replaceString ?? '');
 
-    const effectiveSrc = rewriteSelfClosingToPaired(src) ?? src;
-    const { pattern, flags } = parseRegexLiteral(effectiveSrc);
+    const parsed = parseRegexLiteral(src);
+    const pattern = rewriteSelfClosingToPaired(parsed.pattern) ?? parsed.pattern;
+    const { flags } = parsed;
     let re: RegExp;
     try {
       re = new RegExp(pattern, mergeFlags(flags));

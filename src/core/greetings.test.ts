@@ -24,3 +24,8 @@ test('swipeGreeting picks the greeting for a swipe_id on message 0', () => {
   expect(swipeGreeting({ message_id: 1, swipe_id: 1 }, g)).toBeUndefined();
   expect(swipeGreeting({ message_id: 0, swipe_id: 1, message: 'text' }, g)).toBeUndefined();
 });
+
+test('greetingIndex matches a greeting whose self-closing tags were expanded on save', () => {
+  expect(greetingIndex('<Index></Index>', ['<Index/>', 'b'])).toBe(0);
+  expect(greetingIndex('text <Bar a="1"></Bar>\r\n', ['x', 'text <Bar a="1"/>'])).toBe(1);
+});

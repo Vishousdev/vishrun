@@ -1,5 +1,6 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types';
 import type { CompiledScript } from '../core/parse-regex-script';
+import { tagAlternatives } from '../core/classify-trigger';
 import { fetchMessageContentById } from '../lumiverse/fetch-message';
 
 /**
@@ -105,14 +106,16 @@ export function syncTagInterceptors(
       continue;
     }
     // Scripts run in card order: an earlier script on the same tag consumes it.
-    const anchor = tags[0].toLowerCase();
-    if (!desired.has(anchor)) desired.set(anchor, { script: s, role: 'capture' });
+    // A group of tag alternatives has one anchor per alternative.
+    for (const anchor of tagAlternatives(s.findRe.source) ?? [tags[0]]) {
+      const key = anchor.toLowerCase();
+      if (!desired.has(key)) desired.set(key, { script: s, role: 'capture' });
+    }
   }
   for (const s of compiled) {
     if (s.kind !== 'pairedTag' || s.native) continue;
-    const tags = extractAllTagNames(s.findRe.source);
-    for (let i = 1; i < tags.length; i++) {
-      const key = tags[i].toLowerCase();
+    for (const tag of extractAllTagNames(s.findRe.source)) {
+      const key = tag.toLowerCase();
       if (!desired.has(key)) desired.set(key, { script: s, role: 'strip' });
     }
   }
