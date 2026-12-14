@@ -157,6 +157,8 @@ window.Mvu = {
   isDuringExtraAnalysis: function(){ return false; }
 };
 window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
+// Message variables are this message's MVU data; other scopes are not baked in.
+if (!window.getVariables) window.getVariables = function(opts){ return opts && opts.type === 'message' ? MVUC.variablesSnapshot : {}; };
 window.waitGlobalInitialized = function(name){
   if (name === 'Mvu') return Promise.resolve();
   return new Promise(function(){});

@@ -293,3 +293,26 @@ test('SillyTavern.chat[0] reports the greeting shown even when slot 0 holds its 
   delete w.SillyTavern;
   delete w.setChatMessages;
 });
+
+test('thHelpersShim adds getLastMessageId, toastr and TavernHelper as in JS-Slash-Runner frames', () => {
+  const out = thHelpersShim({
+    currentMessageIndex: 0,
+    currentMessageId: 'm0',
+    chatId: 'c',
+    messagesSnapshot: makeSnapshot([{ message: 'g' }, { message: 'a' }, { message: 'b' }]),
+  });
+  const w = window as any;
+  const posted: any[] = [];
+  delete w.toastr;
+  delete w.TavernHelper;
+  delete w.SillyTavern;
+  w.spindleSandbox = { onMessage() {}, postMessage(p: any) { posted.push(p); } };
+  w.setChatMessages = () => {};
+  new Function(out.replace(/^<script>/, '').replace(/<\/script>$/, ''))();
+  expect(w.getLastMessageId()).toBe(2);
+  expect(w.TavernHelper.setChatMessages).toBe(w.setChatMessages);
+  expect(w.TavernHelper.getLastMessageId()).toBe(2);
+  w.toastr.warning('careful', 'T');
+  expect(posted).toEqual([{ kind: 'toast', payload: { kind: 'warning', message: 'careful', title: 'T' } }]);
+  for (const k of ['toastr', 'TavernHelper', 'SillyTavern', 'setChatMessages']) delete w[k];
+});

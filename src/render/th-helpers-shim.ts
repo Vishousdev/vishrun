@@ -219,6 +219,7 @@ function shape(m, withSwipes){
 }
 window.getCurrentMessageId = function(){ return THC.currentMessageIndex; };
 window.getChatId = function(){ return THC.chatId; };
+window.getLastMessageId = function(){ return THC.messagesSnapshot.length - 1; };
 window.getChatMessages = function(range, opts){
   var snap = THC.messagesSnapshot;
   var idx = resolveIdx(range, snap.length, THC.currentMessageIndex);
@@ -275,5 +276,16 @@ if (!window.SillyTavern) {
   };
   window.SillyTavern = { chat: stChat, saveChat: saveChat, reloadCurrentChat: reloadCurrentChat, getContext: stContext };
 }
+// JS-Slash-Runner frames also expose toastr and the helpers on TavernHelper.
+if (!window.toastr) {
+  var toast = function(kind){ return function(message, title){
+    try { window.spindleSandbox.postMessage({ kind: 'toast', payload: { kind: kind, message: String(message == null ? '' : message), title: typeof title === 'string' ? title : undefined } }); } catch (e) {}
+  }; };
+  window.toastr = { success: toast('success'), info: toast('info'), warning: toast('warning'), error: toast('error'), clear: function(){}, remove: function(){} };
+}
+var th = window.TavernHelper || (window.TavernHelper = {});
+['getChatMessages', 'setChatMessages', 'setChatMessage', 'getCurrentMessageId', 'getChatId', 'getLastMessageId', 'triggerSlash'].forEach(function(k){
+  if (typeof window[k] === 'function' && !th[k]) th[k] = window[k];
+});
 })();</script>`;
 }
