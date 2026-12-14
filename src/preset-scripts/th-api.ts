@@ -11,7 +11,7 @@ import {
 } from './worldbook-format';
 import { planRegexReplace, toTavernRegex, type HostRegexRow } from './regex-format';
 import { resolveMacrosBatch } from '../core/macro-resolver';
-import { cardGreetings, greetingSwipes } from '../core/greetings';
+import { cardGreetings, greetingSwipes, swipeGreeting } from '../core/greetings';
 import { getActiveCard } from '../state/active-card';
 import { createMvuHelpers, MVU_EVENTS } from '../render/mvu-shim';
 import { messageData, messageIndex, mvuAt, type MvuStateChange } from './mvu-states';
@@ -680,6 +680,9 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
         if (!target) continue;
         if (typeof m.is_hidden === 'boolean' && m.is_hidden !== (target.hidden === true)) (m.is_hidden ? hide : show).push(target.id);
         if (typeof m.message === 'string' && m.message !== target.content) await updateMessageContent(chatId, target.id, m.message);
+        // Message 0 holds the card greetings as swipes: a swipe_id shows that greeting.
+        const greeting = swipeGreeting(m, cardGreetings(getActiveCard()));
+        if (greeting !== undefined && greeting !== target.content) await updateMessageContent(chatId, target.id, greeting);
       }
       if (hide.length) await presetRpc(ctx, 'set_hidden', { chatId, messageIds: hide, hidden: true });
       if (show.length) await presetRpc(ctx, 'set_hidden', { chatId, messageIds: show, hidden: false });

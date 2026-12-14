@@ -685,6 +685,11 @@ function greetingIndex(content, greetings) {
 function greetingSwipes(index, isUser, content, greetings) {
   return index === 0 && !isUser && greetings.length > 1 ? { swipe_id: greetingIndex(content, greetings), swipes: [...greetings] } : { swipe_id: 0, swipes: [content] };
 }
+function swipeGreeting(entry, greetings) {
+  if (Number(entry.message_id) !== 0 || typeof entry.message === "string" || !Number.isInteger(entry.swipe_id))
+    return;
+  return greetings[entry.swipe_id];
+}
 
 // src/preset-scripts/rpc.ts
 var TIMEOUT_MS2 = 1e4;
@@ -3631,6 +3636,9 @@ function buildThApi(state, script, win) {
           (m.is_hidden ? hide : show).push(target.id);
         if (typeof m.message === "string" && m.message !== target.content)
           await updateMessageContent(chatId, target.id, m.message);
+        const greeting = swipeGreeting(m, cardGreetings(getActiveCard()));
+        if (greeting !== undefined && greeting !== target.content)
+          await updateMessageContent(chatId, target.id, greeting);
       }
       if (hide.length)
         await presetRpc(ctx, "set_hidden", { chatId, messageIds: hide, hidden: true });

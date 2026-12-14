@@ -25,3 +25,10 @@ export function greetingSwipes(index: number, isUser: boolean, content: string, 
     ? { swipe_id: greetingIndex(content, greetings), swipes: [...greetings] }
     : { swipe_id: 0, swipes: [content] };
 }
+
+// Greeting a setChatMessages entry selects with swipe_id on message 0, or
+// undefined when the entry does not switch greetings.
+export function swipeGreeting(entry: { message_id?: unknown; swipe_id?: unknown; message?: unknown }, greetings: string[]): string | undefined {
+  if (Number(entry.message_id) !== 0 || typeof entry.message === 'string' || !Number.isInteger(entry.swipe_id)) return undefined;
+  return greetings[entry.swipe_id as number];
+}
