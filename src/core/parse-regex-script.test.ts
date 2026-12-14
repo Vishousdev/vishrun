@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { stripCodeFence, parseRegexLiteral, mergeFlags, compileScripts, rewriteSelfClosingToPaired } from './parse-regex-script';
+import { stripCodeFence, decodeCharRefs, parseRegexLiteral, mergeFlags, compileScripts, rewriteSelfClosingToPaired } from './parse-regex-script';
 import type { RawRegexScript } from '../lumiverse/fetch-character';
 
 test('stripCodeFence: lowercase html lang hint', () => {
@@ -180,4 +180,10 @@ test('parseRegexLiteral: unescaped slash inside the pattern (closing tag), like 
   const r = parseRegexLiteral('/<tag>\\s*(.*?)\\s*</tag>/gs');
   expect(r).toEqual({ pattern: '<tag>\\s*(.*?)\\s*</tag>', flags: 'gs' });
   expect(new RegExp(r.pattern, r.flags).exec('<tag> hi </tag>')?.[1]).toBe('hi');
+});
+
+test('stripCodeFence decodes character references in fenced code, as SillyTavern does', () => {
+  expect(stripCodeFence("```\n<script>s.replace(/</g, '&lt;')</script>\n```")).toBe("<script>s.replace(/</g, '<')</script>");
+  expect(stripCodeFence('&lt;b&gt;')).toBe('&lt;b&gt;');
+  expect(decodeCharRefs('&amp;&quot;&#39;&#x41;&nbsp;&copy;&bogus')).toBe('&"\'A\u00a0&copy;&bogus');
 });
