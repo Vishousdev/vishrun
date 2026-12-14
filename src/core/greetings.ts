@@ -1,8 +1,11 @@
 // Lumiverse shows a greeting by rewriting message 0, so its swipe id stays 0.
 // The greeting shown is found by matching the text against the card's
-// greetings (first_mes, then alternate_greetings).
+// greetings (first_mes, then alternate_greetings). Stored text has its
+// self-closing tags expanded, so both sides are compared expanded.
 
-const norm = (s: unknown) => String(s ?? '').replace(/\r\n?/g, '\n').trim();
+import { expandSelfClosingTags } from './self-closing';
+
+const norm = (s: unknown) => expandSelfClosingTags(String(s ?? '')).replace(/\r\n?/g, '\n').trim();
 
 // SillyTavern drops an empty first_mes when the card has alternates, so the
 // first alternate is swipe 0.

@@ -5,6 +5,9 @@ import type {
 import { api, varsLog } from './common';
 import { parseSetvarChain } from './parsers/setvar';
 import { applySetvarOp as applySetvarOpDefault } from './setvar-ops';
+import { expandSelfClosingTags } from '../core/self-closing';
+
+export { expandSelfClosingTags };
 
 // Shown when a user message was nothing but setvar-family commands — an
 // empty string is accepted by the route but gives a blank bubble and an
@@ -12,18 +15,6 @@ import { applySetvarOp as applySetvarOpDefault } from './setvar-ops';
 const EMPTY_REPLACEMENT = '_(variables updated)_';
 
 const SETVAR_RE = /\/(setvar|setchatvar|setgvar|setglobalvar)\b/i;
-
-// Self-closing custom tags → paired form. Lumiverse's tag interceptor only
-// handles paired tags (<TAG>...</TAG>); DOMPurify strips unknown self-closing
-// elements. Expanding here (before Lumiverse renders) lets the interceptor
-// pipeline work without modifying Lumiverse.
-const SELF_CLOSING_CUSTOM_RE = /<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*)?\s*\/>/g;
-export function expandSelfClosingTags(content: string): string {
-  return content.replace(SELF_CLOSING_CUSTOM_RE, (_m, tag: string, attrs: string | undefined) => {
-    const a = attrs ? attrs.trimEnd() : '';
-    return `<${tag}${a}></${tag}>`;
-  });
-}
 
 export interface ContentProcessorDeps {
   applySetvarOp?: typeof applySetvarOpDefault;

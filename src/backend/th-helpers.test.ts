@@ -444,3 +444,12 @@ test('chats without MVU markup or an [initvar] entry skip the replay', () => {
   const card = { extensions: { character_book: { entries: [{ comment: '[initvar] start' }] } } } as unknown as import('lumiverse-spindle-types').CharacterDTO;
   expect(mayUseMvu(plain, card)).toBe(true);
 });
+
+test('handleGetMessagesSnapshot serves a greeting stored with expanded tags as the card wrote it', async () => {
+  const chatApi = makeChatApi(makeMessages([{ content: '<Index></Index>', swipes: [] }]));
+  const charApi = makeCharApi({ first_mes: '<Index/>', alternate_greetings: ['a1', 'a2'] });
+  const snap = await handleGetMessagesSnapshot('chat-1', 'user-1', chatApi.chat, charApi.chats, charApi.characters);
+  expect(snap[0].message).toBe('<Index/>');
+  expect(snap[0].swipes).toEqual(['<Index/>', 'a1', 'a2']);
+  expect(snap[0].swipe_id).toBe(0);
+});

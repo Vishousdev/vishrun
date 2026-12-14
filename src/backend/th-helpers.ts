@@ -204,11 +204,12 @@ export async function handleGetMessagesSnapshot(
       const derived = first.swipes.length <= 1 || first.swipes.every((s) => greetingIndex(s, known) >= 0);
       if (greetings.length > 1 && derived) {
         // An edited greeting keeps its text in its slot.
+        // A card greeting is served as the card wrote it, as SillyTavern does.
         const shown = greetingIndex(first.message, greetings);
-        const activeIdx = shown >= 0 ? shown : 0;
         first.swipes = greetings.slice();
-        first.swipes[activeIdx] = first.message;
-        first.swipe_id = activeIdx;
+        if (shown >= 0) first.message = greetings[shown];
+        else first.swipes[0] = first.message;
+        first.swipe_id = Math.max(shown, 0);
       }
     } catch (err) {
       log.warn('initial-message swipes derive failed:', err instanceof Error ? err.message : String(err));

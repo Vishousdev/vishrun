@@ -378,7 +378,56 @@ function isPlaceholder(re) {
   }
   return true;
 }
+function tagAlternatives(source) {
+  const s = source.replace(/\\s\*/g, "").replace(/\\\//g, "/");
+  if (!s.startsWith("(?:"))
+    return null;
+  const parts = [];
+  let depth = 0;
+  let start = 3;
+  for (let i = 3;i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      while (i < s.length && s[i] !== "]") {
+        if (s[i] === "\\")
+          i++;
+        i++;
+      }
+      continue;
+    }
+    if (ch === "(")
+      depth++;
+    else if (ch === ")") {
+      if (depth > 0) {
+        depth--;
+        continue;
+      }
+      if (i !== s.length - 1)
+        return null;
+      parts.push(s.slice(start, i));
+    } else if (ch === "|" && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (parts.length < 2)
+    return null;
+  const names = [];
+  for (const part of parts) {
+    const open = part.match(/^\s*<\s*([a-zA-Z_][a-zA-Z0-9_-]*)/);
+    if (!open || !new RegExp(`</\\s*${escapeRegex(open[1])}\\s*>`).test(part))
+      return null;
+    names.push(open[1]);
+  }
+  return names;
+}
 function isPairedTag(re) {
+  if (tagAlternatives(re.source))
+    return true;
   const src = re.source;
   const stripped = src.replace(/\\s\*/g, "").replace(/\\\//g, "/");
   const open = stripped.match(/^\s*<\s*([a-zA-Z_][a-zA-Z0-9_-]*)/);
@@ -538,13 +587,13 @@ function mergeFlags(userFlags) {
     set.add(f);
   return Array.from(set).join("");
 }
-var SELF_CLOSING_RE = /^<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*)?\s*\/>$/;
+var SELF_CLOSING_RE = /<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*?)?(?:\\s\*|\s)*\\?\/(?:\\s\*)?>/g;
 function rewriteSelfClosingToPaired(src) {
-  const m = src.match(SELF_CLOSING_RE);
-  if (!m)
+  SELF_CLOSING_RE.lastIndex = 0;
+  if (!SELF_CLOSING_RE.test(src))
     return null;
-  const attrs = m[2] ? m[2].trimEnd() : "";
-  return `<${m[1]}${attrs}></${m[1]}>`;
+  SELF_CLOSING_RE.lastIndex = 0;
+  return src.replace(SELF_CLOSING_RE, (_m, tag, attrs) => `<${tag}${attrs ? attrs.trimEnd() : ""}></${tag}>`);
 }
 function compileScripts(rawScripts) {
   const out = [];
@@ -560,8 +609,9 @@ function compileScripts(rawScripts) {
     if (!src || typeof src !== "string")
       continue;
     const replace = stripCodeFence(s.replaceString ?? "");
-    const effectiveSrc = rewriteSelfClosingToPaired(src) ?? src;
-    const { pattern, flags } = parseRegexLiteral(effectiveSrc);
+    const parsed = parseRegexLiteral(src);
+    const pattern = rewriteSelfClosingToPaired(parsed.pattern) ?? parsed.pattern;
+    const { flags } = parsed;
     let re;
     try {
       re = new RegExp(pattern, mergeFlags(flags));
@@ -680,8 +730,17 @@ function expand(html, script, allScripts, processing, depth) {
   return out;
 }
 
+// src/core/self-closing.ts
+var SELF_CLOSING_CUSTOM_RE = /<([A-Z][a-zA-Z0-9_-]*)(\s[^>]*)?\s*\/>/g;
+function expandSelfClosingTags(content) {
+  return content.replace(SELF_CLOSING_CUSTOM_RE, (_m, tag, attrs) => {
+    const a = attrs ? attrs.trimEnd() : "";
+    return `<${tag}${a}></${tag}>`;
+  });
+}
+
 // src/core/greetings.ts
-var norm = (s) => String(s ?? "").replace(/\r\n?/g, `
+var norm = (s) => expandSelfClosingTags(String(s ?? "")).replace(/\r\n?/g, `
 `).trim();
 function cardGreetings(card) {
   if (!card)
@@ -5969,16 +6028,17 @@ function syncTagInterceptors(ctx, compiled, recovery) {
       console.debug(`[vishrun] paired-tag script "${s.scriptName}" classified as pairedTag but ` + `no tag name extractable — skipping. findRegex source: ${s.findRe.source}`);
       continue;
     }
-    const anchor = tags[0].toLowerCase();
-    if (!desired.has(anchor))
-      desired.set(anchor, { script: s, role: "capture" });
+    for (const anchor of tagAlternatives(s.findRe.source) ?? [tags[0]]) {
+      const key = anchor.toLowerCase();
+      if (!desired.has(key))
+        desired.set(key, { script: s, role: "capture" });
+    }
   }
   for (const s of compiled) {
     if (s.kind !== "pairedTag" || s.native)
       continue;
-    const tags = extractAllTagNames(s.findRe.source);
-    for (let i = 1;i < tags.length; i++) {
-      const key = tags[i].toLowerCase();
+    for (const tag of extractAllTagNames(s.findRe.source)) {
+      const key = tag.toLowerCase();
       if (!desired.has(key))
         desired.set(key, { script: s, role: "strip" });
     }
