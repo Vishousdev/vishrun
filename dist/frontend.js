@@ -3073,6 +3073,8 @@ window.Mvu = {
   isDuringExtraAnalysis: function(){ return false; }
 };
 window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
+// Message variables are this message's MVU data; other scopes are not baked in.
+if (!window.getVariables) window.getVariables = function(opts){ return opts && opts.type === 'message' ? MVUC.variablesSnapshot : {}; };
 window.waitGlobalInitialized = function(name){
   if (name === 'Mvu') return Promise.resolve();
   return new Promise(function(){});
@@ -4699,6 +4701,7 @@ function shape(m, withSwipes){
 }
 window.getCurrentMessageId = function(){ return THC.currentMessageIndex; };
 window.getChatId = function(){ return THC.chatId; };
+window.getLastMessageId = function(){ return THC.messagesSnapshot.length - 1; };
 window.getChatMessages = function(range, opts){
   var snap = THC.messagesSnapshot;
   var idx = resolveIdx(range, snap.length, THC.currentMessageIndex);
@@ -4755,6 +4758,17 @@ if (!window.SillyTavern) {
   };
   window.SillyTavern = { chat: stChat, saveChat: saveChat, reloadCurrentChat: reloadCurrentChat, getContext: stContext };
 }
+// JS-Slash-Runner frames also expose toastr and the helpers on TavernHelper.
+if (!window.toastr) {
+  var toast = function(kind){ return function(message, title){
+    try { window.spindleSandbox.postMessage({ kind: 'toast', payload: { kind: kind, message: String(message == null ? '' : message), title: typeof title === 'string' ? title : undefined } }); } catch (e) {}
+  }; };
+  window.toastr = { success: toast('success'), info: toast('info'), warning: toast('warning'), error: toast('error'), clear: function(){}, remove: function(){} };
+}
+var th = window.TavernHelper || (window.TavernHelper = {});
+['getChatMessages', 'setChatMessages', 'setChatMessage', 'getCurrentMessageId', 'getChatId', 'getLastMessageId', 'triggerSlash'].forEach(function(k){
+  if (typeof window[k] === 'function' && !th[k]) th[k] = window[k];
+});
 })();</script>`;
 }
 
@@ -5633,7 +5647,9 @@ function externalImageProxyHelper() {
     for (var i = 0; i < sentinels.length; i++) {
       var sentinel = sentinels[i];
       var cached = cssBlobCache[sentinel];
-      if (cached === '__pending' || (typeof cached === 'string' && cached.length > 0)) continue;
+      if (cached === '__pending') continue;
+      // Already fetched: a later write (e.g. a Vue CSS variable) brought it back.
+      if (typeof cached === 'string' && cached.length > 0) { replaceCssSentinel(sentinel, cached); continue; }
       if (cached === '') continue; // prior failure, don't retry
       var url = decodeCssSentinel(sentinel);
       if (!url) {
@@ -5673,6 +5689,20 @@ function externalImageProxyHelper() {
     }
   }
 
+  // Scripts may write sentinels after load (frameworks set CSS variables and
+  // add styles at runtime): re-run the CSS pass when one shows up.
+  var cssPassQueued = false;
+  function queueCssPass() {
+    if (cssPassQueued) return;
+    cssPassQueued = true;
+    setTimeout(function() { cssPassQueued = false; processCssSentinels(); }, 0);
+  }
+  function hasCssSentinel(n) {
+    if (n.tagName === 'STYLE') return (n.textContent || '').indexOf(CSS_SENTINEL_PREFIX) !== -1;
+    if ((n.getAttribute('style') || '').indexOf(CSS_SENTINEL_PREFIX) !== -1) return true;
+    return !!n.querySelector('[style*="x-vishrun-cssproxy"]') || [].some.call(n.querySelectorAll('style'), hasCssSentinel);
+  }
+
   function init() {
     scan(document);
     processCssSentinels();
@@ -5680,6 +5710,10 @@ function externalImageProxyHelper() {
       var mo = new MutationObserver(function(mutations) {
         for (var i = 0; i < mutations.length; i++) {
           var mut = mutations[i];
+          if (mut.type === 'attributes' && mut.attributeName === 'style') {
+            if ((mut.target.getAttribute('style') || '').indexOf(CSS_SENTINEL_PREFIX) !== -1) queueCssPass();
+            continue;
+          }
           if (mut.type === 'attributes' && mut.attributeName === KEY) {
             if (mut.target && mut.target.nodeType === 1 && mut.target.tagName === 'IMG') {
               processImg(mut.target);
@@ -5693,6 +5727,7 @@ function externalImageProxyHelper() {
             if (n.nodeType !== 1) continue;
             if (n.tagName === 'IMG' && n.hasAttribute(KEY)) processImg(n);
             else scan(n);
+            if (hasCssSentinel(n)) queueCssPass();
           }
         }
       });
@@ -5700,7 +5735,7 @@ function externalImageProxyHelper() {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: [KEY],
+        attributeFilter: [KEY, 'style'],
       });
     } catch (e) { /* ignore */ }
   }
@@ -5753,6 +5788,11 @@ function routeChildMessage(frame, payload, ctx, iframeCtx) {
     handleTriggerSlash(p.payload, ctx);
   } else if (p.kind === "alert") {
     handleHostAlert(p.payload);
+  } else if (p.kind === "toast") {
+    const t = p.payload ?? {};
+    const show = toastrFor(ctx)[String(t.kind)];
+    if (typeof show === "function")
+      show(t.message, t.title);
   } else if (isWidgetDownload(payload)) {
     saveWidgetDownload(ctx, payload).catch((e) => console.warn("[vishrun] widget download failed", e));
   } else if (isScriptEvent(payload)) {

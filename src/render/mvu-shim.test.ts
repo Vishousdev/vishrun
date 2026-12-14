@@ -158,3 +158,13 @@ test('mvuShim string bakes the variables snapshot and defines window.Mvu', () =>
   expect(out.includes('window.errorCatched')).toBe(true);
   expect(out.includes('mag_variable_update_ended')).toBe(true);
 });
+
+test('mvuShim string answers getVariables for the message with its MVU data', () => {
+  const snap = makeSnapshot({ X: { Y: 1 } });
+  const w = window as any;
+  delete w.getVariables;
+  new Function(mvuShim({ variablesSnapshot: snap }).replace(/^<script>/, '').replace(/<\/script>$/, ''))();
+  expect(w.getVariables({ type: 'message', message_id: 3 })).toEqual(snap);
+  expect(w.getVariables({ type: 'chat' })).toEqual({});
+  for (const k of ['getVariables', 'Mvu', 'getAllVariables', 'waitGlobalInitialized', 'eventOn', 'eventOnce', 'eventEmit', 'eventRemoveListener', 'eventClearAll', 'errorCatched']) delete w[k];
+});
