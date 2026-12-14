@@ -37,7 +37,21 @@ const FENCE_RE = /^\s*```[A-Za-z]*[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$/;
 export function stripCodeFence(s: string): string {
   if (!s) return s;
   const m = s.match(FENCE_RE);
-  return m ? m[1] : s;
+  return m ? decodeCharRefs(m[1]) : s;
+}
+
+// SillyTavern renders the fenced block and JS-Slash-Runner reads it back with
+// .text(), so character references in the code come out decoded (a script's
+// '&lt;' string becomes '<'). Numeric and the common named ones are decoded;
+// other named ones still decode wherever the frame parses them as HTML.
+const NAMED_REFS: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+export function decodeCharRefs(s: string): string {
+  if (s.indexOf('&') === -1) return s;
+  return s.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([A-Za-z]+));/g, (ref, dec: string, hex: string, name: string) => {
+    if (name) return NAMED_REFS[name] ?? ref;
+    const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ref;
+  });
 }
 
 /**

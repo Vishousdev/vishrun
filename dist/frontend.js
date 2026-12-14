@@ -513,7 +513,18 @@ function stripCodeFence(s) {
   if (!s)
     return s;
   const m = s.match(FENCE_RE);
-  return m ? m[1] : s;
+  return m ? decodeCharRefs(m[1]) : s;
+}
+var NAMED_REFS = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function decodeCharRefs(s) {
+  if (s.indexOf("&") === -1)
+    return s;
+  return s.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([A-Za-z]+));/g, (ref, dec, hex, name) => {
+    if (name)
+      return NAMED_REFS[name] ?? ref;
+    const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+    return code > 0 && code <= 1114111 ? String.fromCodePoint(code) : ref;
+  });
 }
 function parseRegexLiteral(s) {
   const m = s.match(/^\s*\/([\s\S]+)\/([gimsuy]*)\s*$/);
