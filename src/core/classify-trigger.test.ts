@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { classifyTrigger } from './classify-trigger';
+import { classifyTrigger, tagAlternatives } from './classify-trigger';
 
 // Cases involving unicode delimiters (【】「」《》『』↦↤) use `new RegExp(...)`
 // instead of regex literals. Bun's TS parser escapes literal unicode chars in
@@ -154,4 +154,11 @@ test('non-ASCII tag blocks stay text on screen and classify as multi-line', () =
 test('a leading bilingual alternation counts when one side stays text', () => {
   expect(classifyTrigger(/(?:<Status Bar>|<状态栏>)\s*(?:<Time>|<时间>)(.*?)(?:<\/Time>|<\/时间>)/s)).toBe('delimitedCaptureMultiLine');
   expect(classifyTrigger(/(?:<div>|<span>)(.*?)/)).toBe('unknown');
+});
+
+test('tagAlternatives: a whole-pattern group of paired tags only', () => {
+  expect(tagAlternatives('(?:<a\\s*>[\\s\\S]*?<\\/a\\s*>|<B><\\/B>)')).toEqual(['a', 'B']);
+  expect(tagAlternatives('(?:<a>x<\\/a>|<b>y<\\/b>)(?=z)')).toBeNull();
+  expect(tagAlternatives('(?:<msg>|<rednote>)([\\s\\S]+?)(?:<\\/msg>|<\\/rednote>)')).toBeNull();
+  expect(tagAlternatives('<a>x<\\/a>')).toBeNull();
 });

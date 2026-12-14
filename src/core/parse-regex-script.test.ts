@@ -187,3 +187,16 @@ test('stripCodeFence decodes character references in fenced code, as SillyTavern
   expect(stripCodeFence('&lt;b&gt;')).toBe('&lt;b&gt;');
   expect(decodeCharRefs('&amp;&quot;&#39;&#x41;&nbsp;&copy;&bogus')).toBe('&"\'A\u00a0&copy;&bogus');
 });
+
+test('rewriteSelfClosingToPaired: regex-written self-closing tags, alone or inside a pattern', () => {
+  expect(rewriteSelfClosingToPaired('<CMOpeningIndex\\s*\\/\\s*>')).toBe('<CMOpeningIndex></CMOpeningIndex>');
+  expect(rewriteSelfClosingToPaired('<BackToIntro\\/>')).toBe('<BackToIntro></BackToIntro>');
+  expect(rewriteSelfClosingToPaired('(?:<a>[\\s\\S]*?<\\/a>|<Term\\s*\\/\\s*>)')).toBe('(?:<a>[\\s\\S]*?<\\/a>|<Term></Term>)');
+  expect(rewriteSelfClosingToPaired('<bgm src="(.*?)" \\/>')).toBeNull();
+});
+
+test('compileScripts: a regex-literal self-closing trigger matches the expanded content', () => {
+  const out = compileScripts([rawScript({ scriptName: 'Intro', findRegex: '/<CMOpeningIndex\\s*\\/\\s*>/gi', replaceString: '<div>x</div>' })]);
+  expect(out[0].kind).toBe('pairedTag');
+  expect(out[0].findRe.test('<CMOpeningIndex></CMOpeningIndex>')).toBe(true);
+});

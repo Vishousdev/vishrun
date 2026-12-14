@@ -109,7 +109,43 @@ export function isPlaceholder(re: RegExp): boolean {
  * A regex that wraps in lookaheads or has the close inside an alternation
  * could slip through. None of the cards in scope hit this.
  */
+// The whole pattern is one group of paired-tag alternatives,
+// `(?:<a>…</a>|<b>…</b>)`: the tag name of each alternative, else null.
+export function tagAlternatives(source: string): string[] | null {
+  const s = source.replace(/\\s\*/g, '').replace(/\\\//g, '/');
+  if (!s.startsWith('(?:')) return null;
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 3;
+  for (let i = 3; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\') { i++; continue; }
+    if (ch === '[') {
+      while (i < s.length && s[i] !== ']') { if (s[i] === '\\') i++; i++; }
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      if (depth > 0) { depth--; continue; }
+      if (i !== s.length - 1) return null;
+      parts.push(s.slice(start, i));
+    } else if (ch === '|' && depth === 0) {
+      parts.push(s.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (parts.length < 2) return null;
+  const names: string[] = [];
+  for (const part of parts) {
+    const open = part.match(/^\s*<\s*([a-zA-Z_][a-zA-Z0-9_-]*)/);
+    if (!open || !new RegExp(`</\\s*${escapeRegex(open[1])}\\s*>`).test(part)) return null;
+    names.push(open[1]);
+  }
+  return names;
+}
+
 export function isPairedTag(re: RegExp): boolean {
+  if (tagAlternatives(re.source)) return true;
   const src = re.source;
   // Normalize for structural matching:
   //  1. Drop `\s*` literal decorations (3-char sequence `\`, `s`, `*`) so

@@ -193,3 +193,15 @@ test('syncStrippedTagCaptures reads self-closing tags from stored text and keeps
   expect(syncStrippedTagCaptures('m-sc', 'no tag here', compiled)).toBe(true);
   expect(getCapturesForMessage('m-sc')).toEqual([]);
 });
+
+test('a group of tag alternatives captures on every alternative, so each renders', () => {
+  teardownTagInterceptors();
+  const compiled = compileScripts([script('/(?:<cm_panel\\s*>([\\s\\S]*?)<\\/cm_panel\\s*>|<Terminal\\s*\\/\\s*>)/gi', 'panel')]);
+  expect(compiled[0].kind).toBe('pairedTag');
+  const { ctx, registered } = makeFakeCtx();
+  syncTagInterceptors(ctx, compiled);
+  expect(registered.map((r) => r.tagName).sort()).toEqual(['cm_panel', 'terminal']);
+  registered.find((r) => r.tagName === 'terminal')!.handler({ messageId: 'm-alt', fullMatch: '<Terminal></Terminal>', attrs: {} });
+  expect(getCapturesForMessage('m-alt').map((c) => c.fullMatch)).toEqual(['<Terminal></Terminal>']);
+  teardownTagInterceptors();
+});
