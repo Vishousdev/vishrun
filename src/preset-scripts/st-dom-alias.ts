@@ -27,6 +27,24 @@ const PRE_MARK = 'data-vishrun-st-pre';
 export const RENDER_MARK = 'data-vishrun-st-render';
 let renders = 0;
 
+// SillyTavern shows message HTML in .mes_text. Lumiverse puts styled HTML in a
+// shadow-DOM island that page scripts cannot see, so a script may draw its own
+// copy into the message. When an island's top element id is also in the row's
+// page DOM, the island is the stale copy and is hidden.
+const ISLAND_SELECTOR = '[data-lumiverse-html-island]';
+const REDRAWN_MARK = 'data-vishrun-st-redrawn';
+
+function hideRedrawnIslands(row: Element): void {
+  const doc = row.ownerDocument;
+  for (const island of row.querySelectorAll<HTMLElement>(ISLAND_SELECTOR)) {
+    const ids = [...(island.shadowRoot?.children ?? [])].map((el) => el.id).filter(Boolean);
+    const redrawn = ids.some((id) => { const el = doc.getElementById(id); return !!el && row.contains(el); });
+    if (redrawn === island.hasAttribute(REDRAWN_MARK)) continue;
+    island.toggleAttribute(REDRAWN_MARK, redrawn);
+    island.style.display = redrawn ? 'none' : '';
+  }
+}
+
 // A bare <code> directly in the message text comes from a fenced block;
 // inline code sits inside a paragraph.
 function wrapFencedCode(text: Element): number {
@@ -93,6 +111,7 @@ export function applyStAlias(doc: Document = document, roleOf?: RoleOf): Element
       // fenced blocks mean the message was drawn again.
       if (wrapFencedCode(text) > 0) row.setAttribute(RENDER_MARK, String(++renders));
     }
+    hideRedrawnIslands(row);
   }
   return rows;
 }
@@ -111,6 +130,10 @@ export function clearStAlias(doc: Document = document): void {
   }
   for (const el of doc.querySelectorAll('.mes_text, .mes_block')) el.classList.remove('mes_text', 'mes_block');
   for (const pre of doc.querySelectorAll(`pre[${PRE_MARK}]`)) pre.replaceWith(...pre.childNodes);
+  for (const island of doc.querySelectorAll<HTMLElement>(`[${REDRAWN_MARK}]`)) {
+    island.removeAttribute(REDRAWN_MARK);
+    island.style.display = '';
+  }
 }
 
 // Keeps the names in place while the virtual list mounts and re-renders rows.

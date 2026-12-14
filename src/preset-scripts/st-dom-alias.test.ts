@@ -117,3 +117,20 @@ test('st alias: the bubble around the text is .mes_block, and clear removes it',
   expect(doc.querySelectorAll('.mes_block').length).toBe(0);
   expect(doc.querySelectorAll('._bubble_x').length).toBe(1);
 });
+
+test('st alias: an island redrawn by a script into the message is hidden, until cleared', () => {
+  const win = new Window();
+  const doc = win.document as unknown as Document;
+  doc.body.innerHTML = `<div><div data-message-id="a" data-message-index="0"><div class="_content_x">
+    <div class="_prose_x"></div><div data-lumiverse-html-island id="isl"></div></div></div></div>`;
+  const island = doc.getElementById('isl') as HTMLElement;
+  island.attachShadow({ mode: 'open' }).innerHTML = '<style></style><div id="hub"></div>';
+  applyStAlias(doc);
+  expect(island.style.display).toBe('');
+  doc.querySelector('.mes_text')!.innerHTML = '<div id="hub"></div>';
+  applyStAlias(doc);
+  expect(island.style.display).toBe('none');
+  clearStAlias(doc);
+  expect(island.style.display).toBe('');
+  expect(island.hasAttribute('data-vishrun-st-redrawn')).toBe(false);
+});
