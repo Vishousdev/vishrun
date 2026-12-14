@@ -272,10 +272,10 @@ const HTML_TAGS = new Set((
 ).split(' '));
 
 // A lone `<name attr...>` or `<name .../>` that markdown parses as raw HTML
-// (CommonMark open-tag grammar) and that is not an HTML element. The host
-// sanitizer drops those before render, so they are matched against the stored
-// message text instead of the DOM.
-const OPEN_TAG_RE = /^\s*<([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[\s\S]*?"|'[\s\S]*?'|[^\s"'=<>`]+))?)*)\s*\/?>\s*$/;
+// and that is not an HTML element. The host sanitizer drops those before
+// render, so they are matched against the stored message text instead of the
+// DOM. Names with `_` are dropped too.
+const OPEN_TAG_RE = /^\s*<([A-Za-z][\w-]*)((?:\s+[A-Za-z_:][\w.:-]*(?:\s*=\s*(?:"[\s\S]*?"|'[\s\S]*?'|[^\s"'=<>`]+))?)*)\s*\/?>\s*$/;
 
 // HTML comments are dropped before render too.
 const COMMENT_START_RE = /^\s*(?:\^\s*)?<!--/;

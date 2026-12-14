@@ -10,6 +10,10 @@ import vueRouter from '../vendor/cdn/vue-router-4.6.4.global.prod.js.txt';
 import emojiPicker from '../vendor/cdn/emoji-picker-element-1.26.3.bundle.js.txt';
 import marked from '../vendor/cdn/marked-15.0.12.min.js.txt';
 import html2canvas from '../vendor/cdn/html2canvas-1.4.1.min.js.txt';
+import gsap from '../vendor/cdn/gsap-3.15.0.min.js.txt';
+import pinia from '../vendor/cdn/pinia-3.0.4.iife.prod.js.txt';
+import asyncWaitUntil from '../vendor/cdn/async-wait-until-2.0.31.iife.js.txt';
+import { ESM_HOSTS, ESM_LIBS } from '../core/esm-imports';
 
 // Cards load these from public CDNs; the host proxy no longer serves JavaScript,
 // so Vishrun ships pinned builds and answers those URLs locally.
@@ -38,6 +42,8 @@ const LIBS: VendoredLib[] = [
   // The project's own site serves the latest release, 1.4.1.
   { id: 'html2canvas', hosts: new Set(['html2canvas.hertzen.com']), path: /^\/dist\/html2canvas(?:\.min)?\.js$/, body: html2canvas },
   { id: 'vue', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?vue(?:@3(?:\.[\d.]+)?)?\/dist\/vue\.global(?:\.prod)?\.js$|\/ajax\/libs\/vue\/3[\d.]*\/vue\.global(?:\.prod)?(?:\.min)?\.js$/, body: vue },
+  // ES module URLs (core/esm-imports.ts) answered with the global builds.
+  ...ESM_LIBS.map((l) => ({ id: l.id, hosts: ESM_HOSTS, path: l.path, body: ({ gsap, pinia, 'async-wait-until': asyncWaitUntil } as Record<string, string>)[l.id] })),
   { id: 'vue-router', hosts: PACKAGE_CDNS, path: /\/(?:npm\/)?vue-router(?:@4(?:\.[\d.]+)?)?\/dist\/vue-router\.global(?:\.prod)?(?:\.min)?\.js$|\/ajax\/libs\/vue-router\/4[\d.]*\/vue-router\.global(?:\.prod)?(?:\.min)?\.js$/, body: vueRouter },
 ];
 

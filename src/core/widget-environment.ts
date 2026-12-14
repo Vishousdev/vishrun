@@ -24,6 +24,8 @@ const MVU_TOKENS: readonly RegExp[] = [
 ];
 
 const LODASH_TOKEN = /(?:^|[^a-zA-Z_$.\w])_\s*\.[a-zA-Z]/;
+// Bundlers alias the global: `const r=_;`.
+const LODASH_ALIAS = /=\s*_\s*[;,]/;
 const JQUERY_TOKEN = /(?:^|[^a-zA-Z_$.\w])\$\s*\(/;
 const JQUERY_NAMED_TOKEN = /\bjQuery\s*[(.]/;
 
@@ -79,7 +81,7 @@ function classifyImpl(html: string): WidgetEnvironment {
   if (!body) return 'static';
 
   const hasMvu = MVU_TOKENS.some((re) => re.test(body));
-  const hasLodash = LODASH_TOKEN.test(body);
+  const hasLodash = LODASH_TOKEN.test(body) || LODASH_ALIAS.test(body);
   if (hasMvu || hasLodash) return 'tavern-mvu';
 
   const hasJq = JQUERY_TOKEN.test(body) || JQUERY_NAMED_TOKEN.test(body);

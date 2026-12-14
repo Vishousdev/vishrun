@@ -15,6 +15,7 @@ test('lone non-HTML tags classify as strippedTag', () => {
   expect(classifyTrigger(/<StatusPlaceHolderImpl\/>/)).toBe('strippedTag');
   expect(classifyTrigger(/<Podcast Opening>/)).toBe('strippedTag');
   expect(classifyTrigger(/<Return to Home>/)).toBe('strippedTag');
+  expect(classifyTrigger(/<hjm_greeting_placeholder>/)).toBe('strippedTag');
   expect(classifyTrigger(/<br>/)).toBe('placeholder');
   expect(classifyTrigger(/【開場白】/)).toBe('placeholder');
 });
