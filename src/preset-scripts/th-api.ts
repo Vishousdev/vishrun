@@ -5,10 +5,7 @@ import { clickSend, parseSlash, runStSlashCommand, setComposerText, splitPipelin
 import { getCharacter, getChatMessages as hostChatMessages, updateMessageContent, type HostMessage } from '../lumiverse/host-api';
 import { stIdOf } from './st-ids';
 import { setMvuSchema } from './mvu-schema';
-import {
-  fromLorebookPatch, fromWorldbookEntry, hostIdOf, planReplace, toLorebookEntry, toWorldbookEntry,
-  type ApplyPlan, type HostEntry,
-} from './worldbook-format';
+import { worldbookApi } from './worldbook-api';
 import { planRegexReplace, toTavernRegex, type HostRegexRow } from './regex-format';
 import { resolveMacrosBatch } from '../core/macro-resolver';
 import { cardGreetings, greetingSwipes, swipeGreeting } from '../core/greetings';
@@ -88,8 +85,8 @@ export interface RuntimeState {
   vars: { global: Record<string, unknown>; chat: Record<string, unknown>; character: Record<string, unknown> };
   messages: HostMessage[];
   character: Record<string, unknown> | null;
-  /** The character's lorebook names and all lorebook names, for JSR's sync getters. */
-  worldbooks: { primary: string | null; additional: string[]; all: string[] };
+  /** The character's, the chat's, the global and all lorebook names, for JSR's sync getters. */
+  worldbooks: { primary: string | null; additional: string[]; chat: string | null; global: string[]; all: string[] };
   /** Regex rows of the chat's character and the global ones, for JSR's sync getter. */
   regexes: { character: HostRegexRow[]; global: HostRegexRow[] };
   listeners: Map<string, Set<Listener>>;
@@ -116,14 +113,15 @@ export function toastrFor(ctx: SpindleFrontendContext): Record<string, unknown> 
   return { success: toast('success'), info: toast('info'), warning: toast('warning'), error: toast('error'), clear: () => {}, remove: () => {} };
 }
 
-export function emit(state: RuntimeState, event: string, ...args: unknown[]): void {
-  const set = state.listeners.get(event);
-  if (!set) return;
-  for (const fn of [...set]) {
-    try { void Promise.resolve(fn(...args)).catch((e) => console.warn('[vishrun] preset script listener', e)); } catch (e) {
+// Resolves when every listener has finished, as SillyTavern's eventSource.emit.
+export function emit(state: RuntimeState, event: string, ...args: unknown[]): Promise<void> {
+  const runs = [...(state.listeners.get(event) ?? [])].map((fn) => {
+    try { return Promise.resolve(fn(...args)).catch((e) => console.warn('[vishrun] preset script listener', e)); } catch (e) {
       console.warn('[vishrun] preset script listener', e);
+      return Promise.resolve();
     }
-  }
+  });
+  return Promise.all(runs).then(() => {});
 }
 
 export function addListener(state: RuntimeState, event: string, fn: Listener, once = false) {
@@ -176,10 +174,10 @@ export async function refreshCharacter(state: RuntimeState): Promise<void> {
 export async function refreshWorldbooks(state: RuntimeState): Promise<void> {
   const chatId = state.ctx.getActiveChat().chatId;
   const [own, all] = await Promise.all([
-    presetRpc<{ primary: string | null; additional: string[] }>(state.ctx, 'wb_char_names', { chatId }),
+    presetRpc<{ primary: string | null; additional: string[]; chat: string | null; global: string[] }>(state.ctx, 'wb_char_names', { chatId }),
     presetRpc<string[]>(state.ctx, 'wb_all_names', {}),
   ]);
-  state.worldbooks = { primary: own.primary, additional: own.additional, all };
+  state.worldbooks = { primary: own.primary, additional: own.additional, chat: own.chat ?? null, global: own.global ?? [], all };
 }
 
 export async function refreshRegexes(state: RuntimeState): Promise<void> {
@@ -414,13 +412,7 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
 
   const lastMessageId = () => state.messages.length - 1;
 
-  // Lorebooks. Each call reads the book fresh, so concurrent edits elsewhere
-  // are not overwritten from a stale copy.
-  const wbRpc = <T>(op: string, args: Record<string, unknown>) =>
-    presetRpc<T>(ctx, op, { chatId: ctx.getActiveChat().chatId, ...args });
-  const entriesOf = (name: unknown) => wbRpc<HostEntry[]>('wb_entries', { name: String(name ?? '') });
-  const applyTo = (name: unknown, plan: Partial<ApplyPlan>) =>
-    wbRpc<{ entries: HostEntry[]; created: string[] }>('wb_apply', { name: String(name ?? ''), create: [], update: [], delete: [], ...plan });
+  const wb = worldbookApi(ctx, clone);
   const isCurrentChar = (name: unknown) =>
     name === undefined || name === 'current' || (state.character !== null && name === state.character.name);
   const charBooks = (name: unknown) =>
@@ -628,46 +620,17 @@ export function buildThApi(state: RuntimeState, script: RuntimeScript, win: Wind
     getCurrentCharPrimaryLorebook: () => state.worldbooks.primary,
     getWorldbookNames: () => clone(state.worldbooks.all),
     getLorebooks: () => clone(state.worldbooks.all),
-    getWorldbook: async (name: unknown) => clone((await entriesOf(name)).map(toWorldbookEntry)),
-    replaceWorldbook: async (name: unknown, entries: unknown) => {
-      await applyTo(name, planReplace(await entriesOf(name), list(entries)));
-    },
-    updateWorldbookWith: async (name: unknown, fn: (e: unknown[]) => unknown) => {
-      const cur = await entriesOf(name);
-      const next = await fn(clone(cur.map(toWorldbookEntry)));
-      const r = await applyTo(name, planReplace(cur, list(next)));
-      return clone(r.entries.map(toWorldbookEntry));
-    },
-    createWorldbookEntries: async (name: unknown, entries: unknown) => {
-      const r = await applyTo(name, { create: list(entries).map(fromWorldbookEntry) });
-      const all = r.entries.map(toWorldbookEntry);
-      return clone({ worldbook: all, new_entries: all.filter((e) => r.created.includes(String(e.uid))) });
-    },
-    deleteWorldbookEntries: async (name: unknown, predicate: (e: unknown) => unknown) => {
-      const cur = await entriesOf(name);
-      const gone = cur.filter((e) => predicate(clone(toWorldbookEntry(e))));
-      const r = await applyTo(name, { delete: gone.map((e) => e.id) });
-      return clone({ worldbook: r.entries.map(toWorldbookEntry), deleted_entries: gone.map(toWorldbookEntry) });
-    },
-    getLorebookEntries: async (name: unknown) => clone((await entriesOf(name)).map(toLorebookEntry)),
-    setLorebookEntries: async (name: unknown, entries: unknown) => {
-      const cur = await entriesOf(name);
-      const update = list(entries)
-        .filter((e): e is Record<string, unknown> => isPlainObject(e) && hostIdOf(e.uid, cur) !== null)
-        .map((e) => ({ id: hostIdOf(e.uid, cur) as string, patch: fromLorebookPatch(e) }));
-      const r = await applyTo(name, { update });
-      return clone(r.entries.map(toLorebookEntry));
-    },
-    createLorebookEntries: async (name: unknown, entries: unknown) => {
-      const r = await applyTo(name, { create: list(entries).map(fromLorebookPatch) });
-      return clone({ entries: r.entries.map(toLorebookEntry), new_uids: r.created });
-    },
-    deleteLorebookEntries: async (name: unknown, uids: unknown) => {
-      const cur = await entriesOf(name);
-      const gone = list(uids).map((u) => hostIdOf(u, cur)).filter((id): id is string => id !== null);
-      const r = await applyTo(name, { delete: gone });
-      return clone({ entries: r.entries.map(toLorebookEntry), delete_occurred: gone.length > 0 });
-    },
+    getChatWorldbookName: () => state.worldbooks.chat,
+    getGlobalWorldbookNames: () => clone(state.worldbooks.global),
+    getWorldbook: wb.getWorldbook,
+    replaceWorldbook: async (name: unknown, entries: unknown) => { await wb.replaceWorldbook(name, entries); },
+    updateWorldbookWith: wb.updateWorldbookWith,
+    createWorldbookEntries: wb.createWorldbookEntries,
+    deleteWorldbookEntries: wb.deleteWorldbookEntries,
+    getLorebookEntries: wb.getLorebookEntries,
+    setLorebookEntries: wb.setLorebookEntries,
+    createLorebookEntries: wb.createLorebookEntries,
+    deleteLorebookEntries: wb.deleteLorebookEntries,
     setChatMessages: async (msgs: unknown) => {
       if (!Array.isArray(msgs)) return;
       const chatId = ctx.getActiveChat().chatId;

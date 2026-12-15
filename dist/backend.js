@@ -6772,6 +6772,15 @@ async function characterBookIds(chatId, userId) {
   const ids = card?.world_book_ids;
   return Array.isArray(ids) ? ids.filter((x) => typeof x === "string") : [];
 }
+async function chatBookIds(chatId, userId) {
+  const chat = chatId ? await api.chats.get(chatId, userId).catch(() => null) : null;
+  const ids = chat?.metadata?.chat_world_book_ids;
+  return Array.isArray(ids) ? ids.filter((x) => typeof x === "string") : [];
+}
+async function bookNames(ids, userId) {
+  const books = await Promise.all(ids.map((id) => wb().get(id, userId).catch(() => null)));
+  return books.filter((b) => !!b).map((b) => b.name);
+}
 async function allBooks(userId) {
   const out = [];
   for (let offset = 0;; offset += 200) {
@@ -6938,9 +6947,9 @@ async function handle(op, args, userId) {
       await writeVars(scopeArg(args.scope), chatId, args.vars ?? {}, userId, typeof args.characterId === "string" ? args.characterId : null);
       return true;
     case "wb_char_names": {
-      const books = await Promise.all((await characterBookIds(chatId, userId)).map((id) => wb().get(id, userId).catch(() => null)));
-      const names = books.filter((b) => !!b).map((b) => b.name);
-      return { primary: names[0] ?? null, additional: names.slice(1) };
+      const [own, chatIds, globalIds] = await Promise.all([characterBookIds(chatId, userId), chatBookIds(chatId, userId), wb().getGlobal(userId).catch(() => [])]);
+      const names = await bookNames(own, userId);
+      return { primary: names[0] ?? null, additional: names.slice(1), chat: (await bookNames(chatIds, userId))[0] ?? null, global: await bookNames(globalIds, userId) };
     }
     case "wb_all_names":
       return [...new Set((await allBooks(userId)).map((b) => b.name))];

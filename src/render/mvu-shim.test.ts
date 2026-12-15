@@ -159,12 +159,30 @@ test('mvuShim string bakes the variables snapshot and defines window.Mvu', () =>
   expect(out.includes('mag_variable_update_ended')).toBe(true);
 });
 
-test('mvuShim string answers getVariables for the message with its MVU data', () => {
-  const snap = makeSnapshot({ X: { Y: 1 } });
+test('mvuShim string writes message MVU data through the host and sends events on to the scripts', async () => {
   const w = window as any;
-  delete w.getVariables;
-  new Function(mvuShim({ variablesSnapshot: snap }).replace(/^<script>/, '').replace(/<\/script>$/, ''))();
-  expect(w.getVariables({ type: 'message', message_id: 3 })).toEqual(snap);
-  expect(w.getVariables({ type: 'chat' })).toEqual({});
-  for (const k of ['getVariables', 'Mvu', 'getAllVariables', 'waitGlobalInitialized', 'eventOn', 'eventOnce', 'eventEmit', 'eventRemoveListener', 'eventClearAll', 'errorCatched']) delete w[k];
+  const sent: unknown[] = [];
+  const ids: Record<string, string> = { latest: 'm2', '1': 'm1' };
+  w.__vishrunTh = {
+    messageIdAt: (r: unknown) => ids[r == null ? 'latest' : String(r)] ?? null,
+    request: (op: string, body: unknown) => { sent.push([op, body]); return Promise.resolve(true); },
+  };
+  const forwarded: unknown[] = [];
+  w.eventEmit = (e: string, ...a: unknown[]) => { forwarded.push([e, a]); return Promise.resolve(); };
+  new Function(mvuShim({ variablesSnapshot: makeSnapshot({ a: 1 }) }).replace(/^<script>/, '').replace(/<\/script>$/, ''))();
+  await w.Mvu.replaceMvuData({ stat_data: { a: 2 } }, { type: 'message', message_id: 1 });
+  expect(w.Mvu.getMvuData()).toEqual({ stat_data: { a: 1 } });
+  await w.Mvu.replaceMvuData({ stat_data: { a: 3 } }, { type: 'message' });
+  expect(w.getAllVariables()).toEqual({ stat_data: { a: 3 } });
+  expect(sent).toEqual([
+    ['jsr:mvu_replace', { messageId: 'm1', data: { stat_data: { a: 2 } } }],
+    ['jsr:mvu_replace', { messageId: 'm2', data: { stat_data: { a: 3 } } }],
+  ]);
+  await expect(w.Mvu.replaceMvuData({}, { message_id: 9 })).rejects.toThrow('message not found');
+  const order: string[] = [];
+  w.eventOn('ev', () => { order.push('frame'); });
+  await w.eventEmit('ev', 1);
+  expect(order).toEqual(['frame']);
+  expect(forwarded).toEqual([['ev', [1]]]);
+  for (const k of ['__vishrunTh', 'Mvu', 'getAllVariables', 'waitGlobalInitialized', 'eventOn', 'eventOnce', 'eventEmit', 'eventRemoveListener', 'eventClearAll', 'errorCatched']) delete w[k];
 });

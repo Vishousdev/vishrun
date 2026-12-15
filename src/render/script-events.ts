@@ -7,7 +7,10 @@ export function eventEmitShim(): string {
 if(typeof window.eventEmit==='function')return;
 window.eventEmit=function(event){
   var args=Array.prototype.slice.call(arguments,1);
-  try{window.spindleSandbox.postMessage({kind:'script-event',event:String(event),args:JSON.parse(JSON.stringify(args))});}catch(e){}
+  try{args=JSON.parse(JSON.stringify(args));}catch(e){args=[];}
+  // With the helpers shim, resolves once the scripts' listeners have finished.
+  if(window.__vishrunTh)return window.__vishrunTh.request('jsr:emit',{event:String(event),args:args}).then(function(){},function(e){console.warn('[vishrun] eventEmit',e);});
+  try{window.spindleSandbox.postMessage({kind:'script-event',event:String(event),args:args});}catch(e){}
   return Promise.resolve();
 };
 })();</script>`;

@@ -2025,7 +2025,10 @@ function eventEmitShim() {
 if(typeof window.eventEmit==='function')return;
 window.eventEmit=function(event){
   var args=Array.prototype.slice.call(arguments,1);
-  try{window.spindleSandbox.postMessage({kind:'script-event',event:String(event),args:JSON.parse(JSON.stringify(args))});}catch(e){}
+  try{args=JSON.parse(JSON.stringify(args));}catch(e){args=[];}
+  // With the helpers shim, resolves once the scripts' listeners have finished.
+  if(window.__vishrunTh)return window.__vishrunTh.request('jsr:emit',{event:String(event),args:args}).then(function(){},function(e){console.warn('[vishrun] eventEmit',e);});
+  try{window.spindleSandbox.postMessage({kind:'script-event',event:String(event),args:args});}catch(e){}
   return Promise.resolve();
 };
 })();</script>`;
@@ -2800,6 +2803,58 @@ function fromLorebookPatch(raw) {
   return out;
 }
 
+// src/preset-scripts/worldbook-api.ts
+function worldbookApi(ctx, clone = (v) => v) {
+  const rpc = (op, args) => presetRpc(ctx, op, { chatId: ctx.getActiveChat().chatId, ...args });
+  const entriesOf = (name) => rpc("wb_entries", { name: String(name ?? "") });
+  const applyTo = (name, plan) => rpc("wb_apply", { name: String(name ?? ""), create: [], update: [], delete: [], ...plan });
+  const list = (v) => Array.isArray(v) ? v : [];
+  const replacement = (v) => {
+    if (!Array.isArray(v))
+      throw new Error("worldbook entries must be an array");
+    return v;
+  };
+  const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  return {
+    getWorldbook: async (name) => clone((await entriesOf(name)).map(toWorldbookEntry)),
+    replaceWorldbook: async (name, entries) => clone((await applyTo(name, planReplace(await entriesOf(name), replacement(entries)))).entries.map(toWorldbookEntry)),
+    updateWorldbookWith: async (name, fn) => {
+      const cur = await entriesOf(name);
+      const next = await fn(clone(cur.map(toWorldbookEntry)));
+      const r = await applyTo(name, planReplace(cur, replacement(next)));
+      return clone(r.entries.map(toWorldbookEntry));
+    },
+    createWorldbookEntries: async (name, entries) => {
+      const r = await applyTo(name, { create: list(entries).map(fromWorldbookEntry) });
+      const all = r.entries.map(toWorldbookEntry);
+      return clone({ worldbook: all, new_entries: all.filter((e) => r.created.includes(String(e.uid))) });
+    },
+    deleteWorldbookEntries: async (name, predicate) => {
+      const cur = await entriesOf(name);
+      const gone = cur.filter((e) => predicate(clone(toWorldbookEntry(e))));
+      const r = await applyTo(name, { delete: gone.map((e) => e.id) });
+      return clone({ worldbook: r.entries.map(toWorldbookEntry), deleted_entries: gone.map(toWorldbookEntry) });
+    },
+    getLorebookEntries: async (name) => clone((await entriesOf(name)).map(toLorebookEntry)),
+    setLorebookEntries: async (name, entries) => {
+      const cur = await entriesOf(name);
+      const update = list(entries).filter((e) => isObj(e) && hostIdOf(e.uid, cur) !== null).map((e) => ({ id: hostIdOf(e.uid, cur), patch: fromLorebookPatch(e) }));
+      const r = await applyTo(name, { update });
+      return clone(r.entries.map(toLorebookEntry));
+    },
+    createLorebookEntries: async (name, entries) => {
+      const r = await applyTo(name, { create: list(entries).map(fromLorebookPatch) });
+      return clone({ entries: r.entries.map(toLorebookEntry), new_uids: r.created });
+    },
+    deleteLorebookEntries: async (name, uids) => {
+      const cur = await entriesOf(name);
+      const gone = list(uids).map((u) => hostIdOf(u, cur)).filter((id) => id !== null);
+      const r = await applyTo(name, { delete: gone });
+      return clone({ entries: r.entries.map(toLorebookEntry), delete_occurred: gone.length > 0 });
+    }
+  };
+}
+
 // src/core/macro-detection.ts
 var MACRO_RE = /\{\{\s*[A-Za-z_@$][\w@$]*\s*(?:::|\}\})/;
 function hasMacros(html) {
@@ -3138,27 +3193,36 @@ function reg(event, listener, once){
 window.Mvu = {
   events: EVENTS,
   getMvuData: function(){ return MVUC.variablesSnapshot; },
-  replaceMvuData: function(){ return Promise.resolve(); },
+  // Writes the message's MVU data; the snapshot follows when it is the latest.
+  replaceMvuData: function(data, opts){
+    var th = window.__vishrunTh;
+    var id = th && th.messageIdAt(opts && opts.message_id);
+    if (!id) return Promise.reject(new Error('message not found'));
+    var copy = JSON.parse(JSON.stringify(data));
+    if (id === th.messageIdAt()) MVUC.variablesSnapshot = copy;
+    return th.request('jsr:mvu_replace', { messageId: id, data: copy }).then(function(){});
+  },
   parseMessage: function(){ return Promise.resolve(undefined); },
   isDuringExtraAnalysis: function(){ return false; }
 };
 window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
-// Message variables are this message's MVU data; other scopes are not baked in.
-if (!window.getVariables) window.getVariables = function(opts){ return opts && opts.type === 'message' ? MVUC.variablesSnapshot : {}; };
 window.waitGlobalInitialized = function(name){
   if (name === 'Mvu') return Promise.resolve();
   return new Promise(function(){});
 };
 window.eventOn = function(event, listener){ reg(event, listener, false); };
 window.eventOnce = function(event, listener){ reg(event, listener, true); };
+// Frame listeners first, then the card's scripts through the script-events shim.
+var emitToScripts = window.eventEmit;
 window.eventEmit = function(event){
-  var arr = listeners[event];
-  if (!arr) return;
   var args = Array.prototype.slice.call(arguments, 1);
-  var copy = arr.slice();
+  var copy = (listeners[event] || []).slice(), runs = [];
+  var warn = function(e){ try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} };
   for (var i = 0; i < copy.length; i++) {
-    try { copy[i].apply(null, args); } catch (e) { try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} }
+    try { runs.push(Promise.resolve(copy[i].apply(null, args)).catch(warn)); } catch (e) { warn(e); }
   }
+  if (typeof emitToScripts === 'function') runs.push(emitToScripts.apply(null, arguments));
+  return Promise.all(runs).then(function(){});
 };
 window.eventRemoveListener = function(event, listener){
   var arr = listeners[event];
@@ -3238,16 +3302,15 @@ function toastrFor(ctx) {
   return { success: toast("success"), info: toast("info"), warning: toast("warning"), error: toast("error"), clear: () => {}, remove: () => {} };
 }
 function emit(state, event, ...args) {
-  const set = state.listeners.get(event);
-  if (!set)
-    return;
-  for (const fn of [...set]) {
+  const runs = [...state.listeners.get(event) ?? []].map((fn) => {
     try {
-      Promise.resolve(fn(...args)).catch((e) => console.warn("[vishrun] preset script listener", e));
+      return Promise.resolve(fn(...args)).catch((e) => console.warn("[vishrun] preset script listener", e));
     } catch (e) {
       console.warn("[vishrun] preset script listener", e);
+      return Promise.resolve();
     }
-  }
+  });
+  return Promise.all(runs).then(() => {});
 }
 function addListener(state, event, fn, once = false) {
   let set = state.listeners.get(event);
@@ -3300,7 +3363,7 @@ async function refreshWorldbooks(state) {
     presetRpc(state.ctx, "wb_char_names", { chatId }),
     presetRpc(state.ctx, "wb_all_names", {})
   ]);
-  state.worldbooks = { primary: own.primary, additional: own.additional, all };
+  state.worldbooks = { primary: own.primary, additional: own.additional, chat: own.chat ?? null, global: own.global ?? [], all };
 }
 async function refreshRegexes(state) {
   const chatId = state.ctx.getActiveChat().chatId;
@@ -3527,9 +3590,7 @@ function buildThApi(state, script, win) {
       await applyPreset(preset);
   };
   const lastMessageId = () => state.messages.length - 1;
-  const wbRpc = (op, args) => presetRpc(ctx, op, { chatId: ctx.getActiveChat().chatId, ...args });
-  const entriesOf = (name) => wbRpc("wb_entries", { name: String(name ?? "") });
-  const applyTo = (name, plan) => wbRpc("wb_apply", { name: String(name ?? ""), create: [], update: [], delete: [], ...plan });
+  const wb = worldbookApi(ctx, clone);
   const isCurrentChar = (name) => name === undefined || name === "current" || state.character !== null && name === state.character.name;
   const charBooks = (name) => clone(isCurrentChar(name) ? { primary: state.worldbooks.primary, additional: state.worldbooks.additional } : { primary: null, additional: [] });
   const list = (v) => Array.isArray(v) ? v : [];
@@ -3726,44 +3787,19 @@ function buildThApi(state, script, win) {
     getCurrentCharPrimaryLorebook: () => state.worldbooks.primary,
     getWorldbookNames: () => clone(state.worldbooks.all),
     getLorebooks: () => clone(state.worldbooks.all),
-    getWorldbook: async (name) => clone((await entriesOf(name)).map(toWorldbookEntry)),
+    getChatWorldbookName: () => state.worldbooks.chat,
+    getGlobalWorldbookNames: () => clone(state.worldbooks.global),
+    getWorldbook: wb.getWorldbook,
     replaceWorldbook: async (name, entries) => {
-      await applyTo(name, planReplace(await entriesOf(name), list(entries)));
+      await wb.replaceWorldbook(name, entries);
     },
-    updateWorldbookWith: async (name, fn) => {
-      const cur = await entriesOf(name);
-      const next = await fn(clone(cur.map(toWorldbookEntry)));
-      const r = await applyTo(name, planReplace(cur, list(next)));
-      return clone(r.entries.map(toWorldbookEntry));
-    },
-    createWorldbookEntries: async (name, entries) => {
-      const r = await applyTo(name, { create: list(entries).map(fromWorldbookEntry) });
-      const all = r.entries.map(toWorldbookEntry);
-      return clone({ worldbook: all, new_entries: all.filter((e) => r.created.includes(String(e.uid))) });
-    },
-    deleteWorldbookEntries: async (name, predicate) => {
-      const cur = await entriesOf(name);
-      const gone = cur.filter((e) => predicate(clone(toWorldbookEntry(e))));
-      const r = await applyTo(name, { delete: gone.map((e) => e.id) });
-      return clone({ worldbook: r.entries.map(toWorldbookEntry), deleted_entries: gone.map(toWorldbookEntry) });
-    },
-    getLorebookEntries: async (name) => clone((await entriesOf(name)).map(toLorebookEntry)),
-    setLorebookEntries: async (name, entries) => {
-      const cur = await entriesOf(name);
-      const update = list(entries).filter((e) => isPlainObject(e) && hostIdOf(e.uid, cur) !== null).map((e) => ({ id: hostIdOf(e.uid, cur), patch: fromLorebookPatch(e) }));
-      const r = await applyTo(name, { update });
-      return clone(r.entries.map(toLorebookEntry));
-    },
-    createLorebookEntries: async (name, entries) => {
-      const r = await applyTo(name, { create: list(entries).map(fromLorebookPatch) });
-      return clone({ entries: r.entries.map(toLorebookEntry), new_uids: r.created });
-    },
-    deleteLorebookEntries: async (name, uids) => {
-      const cur = await entriesOf(name);
-      const gone = list(uids).map((u) => hostIdOf(u, cur)).filter((id) => id !== null);
-      const r = await applyTo(name, { delete: gone });
-      return clone({ entries: r.entries.map(toLorebookEntry), delete_occurred: gone.length > 0 });
-    },
+    updateWorldbookWith: wb.updateWorldbookWith,
+    createWorldbookEntries: wb.createWorldbookEntries,
+    deleteWorldbookEntries: wb.deleteWorldbookEntries,
+    getLorebookEntries: wb.getLorebookEntries,
+    setLorebookEntries: wb.setLorebookEntries,
+    createLorebookEntries: wb.createLorebookEntries,
+    deleteLorebookEntries: wb.deleteLorebookEntries,
     setChatMessages: async (msgs) => {
       if (!Array.isArray(msgs))
         return;
@@ -4143,8 +4179,12 @@ function createSillyTavern(state) {
 // src/preset-scripts/runner.ts
 var resyncHook = null;
 var scriptEventHook = null;
+var varsHook = null;
 function emitScriptEvent(event, args) {
-  scriptEventHook?.(event, args);
+  return scriptEventHook?.(event, args) ?? Promise.resolve();
+}
+function refreshScriptVars() {
+  return varsHook?.() ?? Promise.resolve();
 }
 function resyncScripts() {
   resyncHook?.();
@@ -4279,7 +4319,7 @@ function installPresetScripts(ctx) {
       vars: { global: {}, chat: {}, character: {} },
       messages: [],
       character: null,
-      worldbooks: { primary: null, additional: [], all: [] },
+      worldbooks: { primary: null, additional: [], chat: null, global: [], all: [] },
       regexes: { character: [], global: [] },
       listeners: new Map,
       stMeta: {},
@@ -4598,14 +4638,13 @@ They can change ${src.kind === "preset" ? "this preset" : "this chat"} and the p
     stop();
     sync();
   };
-  scriptEventHook = (event, args) => {
-    if (running)
-      emit(running.state, event, ...args);
-  };
+  scriptEventHook = (event, args) => running ? emit(running.state, event, ...args) : Promise.resolve();
+  varsHook = () => running ? refreshVars(running.state).catch(() => {}) : Promise.resolve();
   sync();
   return () => {
     resyncHook = null;
     scriptEventHook = null;
+    varsHook = null;
     for (const u of unsubs)
       u();
     stop();
@@ -4637,6 +4676,10 @@ var HELPERS_LIGHT_TOKENS = [
   /\bwindow\.SillyTavern\b/
 ];
 var SLASH_TOKEN = /\btriggerSlash\s*\(/;
+var JSR_DATA_TOKEN = /\b(?:getVariables|replaceVariables|updateVariablesWith|insertOrAssignVariables|getWorldbook|replaceWorldbook|updateWorldbookWith|createWorldbookEntries|getCharWorldbookNames|getChatWorldbookName|getGlobalWorldbookNames|getLorebookEntries|setLorebookEntries|getCharLorebooks|getCurrentCharPrimaryLorebook)\b/;
+function usesJsrData(html) {
+  return JSR_DATA_TOKEN.test(extractScriptBodies(html));
+}
 function extractScriptBodies(html) {
   if (!html)
     return "";
@@ -4675,7 +4718,7 @@ function classifyImpl(html) {
   const hasJq = JQUERY_TOKEN.test(body) || JQUERY_NAMED_TOKEN.test(body);
   if (hasJq)
     return "tavern-jq";
-  const hasHelpers = HELPERS_LIGHT_TOKENS.some((re) => re.test(body));
+  const hasHelpers = HELPERS_LIGHT_TOKENS.some((re) => re.test(body)) || JSR_DATA_TOKEN.test(body);
   if (hasHelpers)
     return "tavern-helpers-light";
   const hasSlash = SLASH_TOKEN.test(body);
@@ -4782,6 +4825,15 @@ window.getChatMessages = function(range, opts){
 window.setChatMessage = function(fieldValues, messageId, opts){
   var normalized = (typeof fieldValues === 'string') ? { message: fieldValues } : fieldValues;
   return postRequest('th-set-chat-message', { fieldValues: normalized, messageId: messageId, opts: opts || {} });
+};
+// Host requests and message ids for the mvu and jsr-data shims.
+window.__vishrunTh = {
+  request: postRequest,
+  messageIdAt: function(range){
+    var snap = THC.messagesSnapshot;
+    var idx = resolveIdx(range == null ? 'latest' : range, snap.length, THC.currentMessageIndex);
+    return idx !== null && snap[idx] ? snap[idx].id : null;
+  }
 };
 // SillyTavern global (ST.chat + saveChat). Cards mutate chat[] in place and
 // save; saveChat diffs against the snapshot and routes the changes: a new
@@ -5024,6 +5076,112 @@ function computeMessageIndexInChat(messageId, doc = document) {
       return i;
   }
   return -1;
+}
+
+// src/render/jsr-data.ts
+var WB_FNS = ["getWorldbook", "replaceWorldbook", "createWorldbookEntries", "getLorebookEntries", "setLorebookEntries"];
+var characterIdOf = (ctx) => ctx.getActiveChat().characterId || getActiveCard()?.characterId || null;
+async function fetchJsrData(ctx, chatId) {
+  const characterId = characterIdOf(ctx);
+  const vars = (args) => presetRpc(ctx, "vars_get", args).catch(() => ({}));
+  const [global, chat, character, books] = await Promise.all([
+    vars({ scope: "global" }),
+    chatId ? vars({ scope: "chat", chatId }) : {},
+    characterId ? vars({ scope: "character", characterId }) : {},
+    presetRpc(ctx, "wb_char_names", { chatId }).catch(() => ({}))
+  ]);
+  return {
+    vars: { global, chat, character },
+    books: { primary: books.primary ?? null, additional: books.additional ?? [], chat: books.chat ?? null, global: books.global ?? [] },
+    characterName: getActiveCard()?.characterName ?? null
+  };
+}
+function isJsrRequest(p) {
+  return isThRequest(p) && p.op.startsWith("jsr:");
+}
+async function runJsrRequest(ctx, chatId, op, b) {
+  if (op === "jsr:vars_patch" && (b.scope === "global" || b.scope === "chat" || b.scope === "character")) {
+    const args = { scope: b.scope, chatId, characterId: characterIdOf(ctx) };
+    const vars = { ...await presetRpc(ctx, "vars_get", args), ...b.set };
+    for (const k of b.del)
+      delete vars[k];
+    await presetRpc(ctx, "vars_replace", { ...args, vars });
+    return refreshScriptVars();
+  }
+  if (op === "jsr:emit")
+    return emitScriptEvent(String(b.event), Array.isArray(b.args) ? b.args : []);
+  if (op === "jsr:mvu_replace")
+    return presetRpc(ctx, "mvu_replace", { chatId, messageId: b.messageId, data: b.data });
+  if (op === "jsr:wb" && WB_FNS.includes(b.fn))
+    return worldbookApi(ctx)[b.fn](b.name, b.arg);
+  throw new Error(`unsupported request ${op}`);
+}
+var queues = new WeakMap;
+function answerJsrRequest(frame, req, ctx, chatId) {
+  const reply = (r) => {
+    try {
+      frame.postMessage({ kind: "th-response", requestId: req.requestId, ...r });
+    } catch {}
+  };
+  const prev = (queues.get(frame) ?? Promise.resolve()).catch(() => {});
+  const job = prev.then(() => runJsrRequest(ctx, chatId, req.op, req.body));
+  queues.set(frame, req.op === "jsr:emit" ? prev : job);
+  job.then((result) => reply({ ok: true, result }), (e) => reply({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+}
+function jsrDataShim(data) {
+  return `<script>(function(){
+var D = ${inlineJson(data)};
+var TH = window.__vishrunTh;
+var queue = Promise.resolve();
+function warn(e){ console.warn('[vishrun] jsr data', e); }
+function req(op, body){ return TH ? TH.request(op, body) : Promise.reject(new Error('host bridge unavailable')); }
+function copy(v){ return v === undefined ? v : JSON.parse(JSON.stringify(v)); }
+function isObj(v){ return !!v && typeof v === 'object' && !Array.isArray(v); }
+function merge(t, s){ for (var k in s) { if (isObj(s[k]) && isObj(t[k])) merge(t[k], s[k]); else t[k] = s[k]; } return t; }
+function scope(o){ return isObj(o) && typeof o.type === 'string' ? o.type : 'chat'; }
+function read(o){
+  var t = scope(o);
+  if (t === 'message') return window.Mvu ? window.Mvu.getMvuData(o) : {};
+  return D.vars[t] || {};
+}
+// Sync like JSR: the copy changes now, the changed keys follow in order.
+function write(vars, o){
+  var t = scope(o), next = copy(vars || {}), prev = D.vars[t], set = {}, del = [], k;
+  if (t === 'message') { if (window.Mvu) window.Mvu.replaceMvuData(next, o).catch(warn); return; }
+  if (!prev) return;
+  D.vars[t] = next;
+  for (k in next) if (JSON.stringify(next[k]) !== JSON.stringify(prev[k])) set[k] = next[k];
+  for (k in prev) if (!(k in next)) del.push(k);
+  if (!del.length && !Object.keys(set).length) return;
+  queue = queue.then(function(){ return req('jsr:vars_patch', { scope: t, set: set, del: del }); }).catch(warn);
+}
+window.getVariables = function(o){ return copy(read(o)); };
+window.replaceVariables = function(v, o){ write(v, o); };
+window.updateVariablesWith = function(fn, o){
+  var draft = copy(read(o));
+  var done = function(r){ var next = r === undefined ? draft : r; write(next, o); return copy(next); };
+  var r = fn(draft);
+  return r && typeof r.then === 'function' ? r.then(done) : done(r);
+};
+window.insertOrAssignVariables = function(v, o){ var next = merge(copy(read(o)), copy(v || {})); write(next, o); return copy(next); };
+function isCurrent(n){ return n === undefined || n === 'current' || (D.characterName !== null && n === D.characterName); }
+window.getCharWorldbookNames = function(n){ return isCurrent(n) ? { primary: D.books.primary, additional: D.books.additional.slice() } : { primary: null, additional: [] }; };
+window.getCharLorebooks = function(o){ return window.getCharWorldbookNames(isObj(o) ? o.name : undefined); };
+window.getCurrentCharPrimaryLorebook = function(){ return D.books.primary; };
+window.getChatWorldbookName = function(){ return D.books.chat; };
+window.getGlobalWorldbookNames = function(){ return D.books.global.slice(); };
+function wb(fn, name, arg){ return req('jsr:wb', { fn: fn, name: name, arg: arg }); }
+window.getWorldbook = function(n){ return wb('getWorldbook', n); };
+window.replaceWorldbook = function(n, e){ return wb('replaceWorldbook', n, e).then(function(){}); };
+window.updateWorldbookWith = function(n, fn){ return wb('getWorldbook', n).then(fn).then(function(next){ return wb('replaceWorldbook', n, next); }); };
+window.createWorldbookEntries = function(n, e){ return wb('createWorldbookEntries', n, e); };
+window.getLorebookEntries = function(n){ return wb('getLorebookEntries', n); };
+window.setLorebookEntries = function(n, e){ return wb('setLorebookEntries', n, e); };
+var th = window.TavernHelper || (window.TavernHelper = {});
+['getVariables', 'replaceVariables', 'updateVariablesWith', 'insertOrAssignVariables', 'getCharWorldbookNames', 'getCharLorebooks',
+ 'getCurrentCharPrimaryLorebook', 'getChatWorldbookName', 'getGlobalWorldbookNames', 'getWorldbook', 'replaceWorldbook',
+ 'updateWorldbookWith', 'createWorldbookEntries', 'getLorebookEntries', 'setLorebookEntries'].forEach(function(k){ if (!th[k]) th[k] = window[k]; });
+})();</script>`;
 }
 
 // src/render/jquery-shim.ts
@@ -5345,9 +5503,10 @@ async function buildWidgetIframe(html, scriptName, scriptId, messageId, ctx) {
       triggerKey
     }));
   }
-  const [messagesSnapshot, variablesSnapshot] = await Promise.all([
+  const [messagesSnapshot, variablesSnapshot, jsrData] = await Promise.all([
     shouldInjectThHelpersShim(env) ? fetchMessagesSnapshot(snapshotContext, ctx) : Promise.resolve([]),
-    shouldInjectMvuShim(env) ? fetchVariablesSnapshot(snapshotContext, ctx) : Promise.resolve({ stat_data: {} })
+    shouldInjectMvuShim(env) ? fetchVariablesSnapshot(snapshotContext, ctx) : Promise.resolve({ stat_data: {} }),
+    usesJsrData(html) ? fetchJsrData(ctx, chatId) : Promise.resolve(null)
   ]);
   const resolved = resolveCurrentMessageIndex(messageId, messagesSnapshot, domIndex);
   const currentMessageIndex = resolved.index;
@@ -5364,7 +5523,8 @@ async function buildWidgetIframe(html, scriptName, scriptId, messageId, ctx) {
     messageId,
     currentMessageIndex,
     messagesSnapshot,
-    variablesSnapshot
+    variablesSnapshot,
+    jsrData
   });
   const frame = ctx.dom.createSandboxFrame({
     html: srcdoc,
@@ -5469,7 +5629,7 @@ function buildHeadInjection(iframeCtx) {
     greetings: cardGreetings(getActiveCard())
   }) : "";
   const mvu = shouldInjectMvuShim(iframeCtx.env) ? mvuShim({ variablesSnapshot: iframeCtx.variablesSnapshot }) : "";
-  return viewportVarShim() + buildViewportHeightShim() + setChatMessagesShim() + clipboardAlertShim() + downloadShim() + triggerSlashShim() + eventEmitShim() + externalImageProxyHelper() + cssUrlProxyShim() + audioProxyHelper() + fetchBridgeShim() + fontLoaderShim() + jquery + lodash + thHelpers + mvu;
+  return viewportVarShim() + buildViewportHeightShim() + setChatMessagesShim() + clipboardAlertShim() + downloadShim() + triggerSlashShim() + eventEmitShim() + externalImageProxyHelper() + cssUrlProxyShim() + audioProxyHelper() + fetchBridgeShim() + fontLoaderShim() + jquery + lodash + thHelpers + mvu + (iframeCtx.jsrData ? jsrDataShim(iframeCtx.jsrData) : "");
 }
 function setChatMessagesShim() {
   const diagJson = JSON.stringify(VSH_VISHRUN_DIAG);
@@ -5871,6 +6031,8 @@ function routeChildMessage(frame, payload, ctx, iframeCtx) {
     answerFontRequest(frame, payload, ctx);
   } else if (isWidgetFetch(payload)) {
     dispatchWidgetFetch(frame, payload, ctx);
+  } else if (isJsrRequest(payload)) {
+    answerJsrRequest(frame, payload, ctx, iframeCtx.chatId);
   } else if (isThRequest(payload)) {
     dispatchThRequest(frame, payload, {
       chatId: iframeCtx.chatId,
