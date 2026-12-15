@@ -40,6 +40,13 @@ const HELPERS_LIGHT_TOKENS: readonly RegExp[] = [
 
 const SLASH_TOKEN = /\btriggerSlash\s*\(/;
 
+// JSR variable and lorebook functions the jsr-data shim provides.
+const JSR_DATA_TOKEN = /\b(?:getVariables|replaceVariables|updateVariablesWith|insertOrAssignVariables|getWorldbook|replaceWorldbook|updateWorldbookWith|createWorldbookEntries|getCharWorldbookNames|getChatWorldbookName|getGlobalWorldbookNames|getLorebookEntries|setLorebookEntries|getCharLorebooks|getCurrentCharPrimaryLorebook)\b/;
+
+export function usesJsrData(html: string): boolean {
+  return JSR_DATA_TOKEN.test(extractScriptBodies(html));
+}
+
 export function extractScriptBodies(html: string): string {
   if (!html) return '';
   let combined = '';
@@ -90,7 +97,7 @@ function classifyImpl(html: string): WidgetEnvironment {
   // Helpers-light tested before slash so a card with both a JSR-helpers
   // primary path and a triggerSlash fallback still gets the helpers shim
   // and runs the primary path instead of dropping to the slash fallback.
-  const hasHelpers = HELPERS_LIGHT_TOKENS.some((re) => re.test(body));
+  const hasHelpers = HELPERS_LIGHT_TOKENS.some((re) => re.test(body)) || JSR_DATA_TOKEN.test(body);
   if (hasHelpers) return 'tavern-helpers-light';
 
   const hasSlash = SLASH_TOKEN.test(body);

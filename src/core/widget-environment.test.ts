@@ -6,6 +6,7 @@ import {
   shouldInjectLodash,
   shouldInjectMvuShim,
   extractScriptBodies,
+  usesJsrData,
   __resetWidgetEnvironmentCacheForTests,
 } from './widget-environment';
 
@@ -217,4 +218,12 @@ test('SillyTavern.chat usage gets the helpers shim', () => {
 test('a bundler alias of the lodash global -> tavern-mvu', () => {
   expect(classifyWidgetEnvironment('<script>const l=Vue,r=_;var n=t.n(r);</script>')).toBe('tavern-mvu');
   expect(classifyWidgetEnvironment('<script>list.map((_) => 1);</script>')).toBe('static');
+});
+
+test('JSR variable and lorebook calls get the helpers shim and the jsr data', () => {
+  const html = `<script>(async()=>{ const n = getCharWorldbookNames('current').primary; await updateWorldbookWith(n, (e) => e); })();</script>`;
+  expect(classifyWidgetEnvironment(html)).toBe('tavern-helpers-light');
+  expect(usesJsrData(html)).toBe(true);
+  expect(usesJsrData('<script>getVariablesLater()</script>')).toBe(false);
+  expect(usesJsrData('<p>getVariables</p>')).toBe(false);
 });

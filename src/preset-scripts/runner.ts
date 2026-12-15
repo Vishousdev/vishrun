@@ -45,11 +45,17 @@ export interface CharacterScripts { id: string; name: string; consent: boolean |
 export interface ActiveScripts { preset: PresetScripts | null; character: CharacterScripts | null }
 
 let resyncHook: (() => void) | null = null;
-let scriptEventHook: ((event: string, args: unknown[]) => void) | null = null;
+let scriptEventHook: ((event: string, args: unknown[]) => Promise<void>) | null = null;
+let varsHook: (() => Promise<void>) | null = null;
 
 // eventEmit from a widget reaches the running scripts, as in JS-Slash-Runner.
-export function emitScriptEvent(event: string, args: unknown[]): void {
-  scriptEventHook?.(event, args);
+export function emitScriptEvent(event: string, args: unknown[]): Promise<void> {
+  return scriptEventHook?.(event, args) ?? Promise.resolve();
+}
+
+// Re-reads the scripts' variables after a widget wrote them.
+export function refreshScriptVars(): Promise<void> {
+  return varsHook?.() ?? Promise.resolve();
 }
 
 // Re-reads switches and restarts scripts, after a change on the settings page.
@@ -215,7 +221,7 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
       vars: { global: {}, chat: {}, character: {} },
       messages: [],
       character: null,
-      worldbooks: { primary: null, additional: [], all: [] },
+      worldbooks: { primary: null, additional: [], chat: null, global: [], all: [] },
       regexes: { character: [], global: [] },
       listeners: new Map(),
       stMeta: {},
@@ -511,11 +517,13 @@ export function installPresetScripts(ctx: SpindleFrontendContext): () => void {
     stop();
     sync();
   };
-  scriptEventHook = (event, args) => { if (running) emit(running.state, event, ...args); };
+  scriptEventHook = (event, args) => (running ? emit(running.state, event, ...args) : Promise.resolve());
+  varsHook = () => (running ? refreshVars(running.state).catch(() => {}) : Promise.resolve());
   sync();
   return () => {
     resyncHook = null;
     scriptEventHook = null;
+    varsHook = null;
     for (const u of unsubs) u();
     stop();
   };

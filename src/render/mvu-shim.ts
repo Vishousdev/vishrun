@@ -152,27 +152,36 @@ function reg(event, listener, once){
 window.Mvu = {
   events: EVENTS,
   getMvuData: function(){ return MVUC.variablesSnapshot; },
-  replaceMvuData: function(){ return Promise.resolve(); },
+  // Writes the message's MVU data; the snapshot follows when it is the latest.
+  replaceMvuData: function(data, opts){
+    var th = window.__vishrunTh;
+    var id = th && th.messageIdAt(opts && opts.message_id);
+    if (!id) return Promise.reject(new Error('message not found'));
+    var copy = JSON.parse(JSON.stringify(data));
+    if (id === th.messageIdAt()) MVUC.variablesSnapshot = copy;
+    return th.request('jsr:mvu_replace', { messageId: id, data: copy }).then(function(){});
+  },
   parseMessage: function(){ return Promise.resolve(undefined); },
   isDuringExtraAnalysis: function(){ return false; }
 };
 window.getAllVariables = function(){ return MVUC.variablesSnapshot; };
-// Message variables are this message's MVU data; other scopes are not baked in.
-if (!window.getVariables) window.getVariables = function(opts){ return opts && opts.type === 'message' ? MVUC.variablesSnapshot : {}; };
 window.waitGlobalInitialized = function(name){
   if (name === 'Mvu') return Promise.resolve();
   return new Promise(function(){});
 };
 window.eventOn = function(event, listener){ reg(event, listener, false); };
 window.eventOnce = function(event, listener){ reg(event, listener, true); };
+// Frame listeners first, then the card's scripts through the script-events shim.
+var emitToScripts = window.eventEmit;
 window.eventEmit = function(event){
-  var arr = listeners[event];
-  if (!arr) return;
   var args = Array.prototype.slice.call(arguments, 1);
-  var copy = arr.slice();
+  var copy = (listeners[event] || []).slice(), runs = [];
+  var warn = function(e){ try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} };
   for (var i = 0; i < copy.length; i++) {
-    try { copy[i].apply(null, args); } catch (e) { try { console.warn('[vishrun:mvu] listener threw:', e); } catch (_e) {} }
+    try { runs.push(Promise.resolve(copy[i].apply(null, args)).catch(warn)); } catch (e) { warn(e); }
   }
+  if (typeof emitToScripts === 'function') runs.push(emitToScripts.apply(null, arguments));
+  return Promise.all(runs).then(function(){});
 };
 window.eventRemoveListener = function(event, listener){
   var arr = listeners[event];

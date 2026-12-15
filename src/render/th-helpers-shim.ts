@@ -231,6 +231,15 @@ window.setChatMessage = function(fieldValues, messageId, opts){
   var normalized = (typeof fieldValues === 'string') ? { message: fieldValues } : fieldValues;
   return postRequest('th-set-chat-message', { fieldValues: normalized, messageId: messageId, opts: opts || {} });
 };
+// Host requests and message ids for the mvu and jsr-data shims.
+window.__vishrunTh = {
+  request: postRequest,
+  messageIdAt: function(range){
+    var snap = THC.messagesSnapshot;
+    var idx = resolveIdx(range == null ? 'latest' : range, snap.length, THC.currentMessageIndex);
+    return idx !== null && snap[idx] ? snap[idx].id : null;
+  }
+};
 // SillyTavern global (ST.chat + saveChat). Cards mutate chat[] in place and
 // save; saveChat diffs against the snapshot and routes the changes: a new
 // swipe_id on the greeting goes to setChatMessages, an edited mes to

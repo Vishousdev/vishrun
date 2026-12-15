@@ -212,6 +212,7 @@ interface WbBook { id: string; name: string }
 interface WbApi {
   list(o: { limit?: number; offset?: number; userId?: string }): Promise<{ data: WbBook[]; total: number }>;
   get(id: string, userId?: string): Promise<WbBook | null>;
+  getGlobal(userId?: string): Promise<string[]>;
   entries: {
     list(id: string, o: { limit?: number; offset?: number; userId?: string }): Promise<{ data: unknown[]; total: number }>;
     create(bookId: string, input: Record<string, unknown>, userId?: string): Promise<{ id: string }>;
@@ -226,6 +227,17 @@ async function characterBookIds(chatId: string | null, userId: string): Promise<
   const card = characterId ? await api.characters.get(characterId, userId).catch(() => null) : null;
   const ids = (card as { world_book_ids?: unknown } | null)?.world_book_ids;
   return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
+}
+
+async function chatBookIds(chatId: string | null, userId: string): Promise<string[]> {
+  const chat = chatId ? await api.chats.get(chatId, userId).catch(() => null) : null;
+  const ids = (chat?.metadata as { chat_world_book_ids?: unknown } | undefined)?.chat_world_book_ids;
+  return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
+}
+
+async function bookNames(ids: string[], userId: string): Promise<string[]> {
+  const books = await Promise.all(ids.map((id) => wb().get(id, userId).catch(() => null)));
+  return books.filter((b): b is WbBook => !!b).map((b) => b.name);
 }
 
 async function allBooks(userId: string): Promise<WbBook[]> {
@@ -404,9 +416,9 @@ async function handle(op: string, args: Record<string, unknown>, userId: string)
         typeof args.characterId === 'string' ? args.characterId : null);
       return true;
     case 'wb_char_names': {
-      const books = await Promise.all((await characterBookIds(chatId, userId)).map((id) => wb().get(id, userId).catch(() => null)));
-      const names = books.filter((b): b is WbBook => !!b).map((b) => b.name);
-      return { primary: names[0] ?? null, additional: names.slice(1) };
+      const [own, chatIds, globalIds] = await Promise.all([characterBookIds(chatId, userId), chatBookIds(chatId, userId), wb().getGlobal(userId).catch(() => [])]);
+      const names = await bookNames(own, userId);
+      return { primary: names[0] ?? null, additional: names.slice(1), chat: (await bookNames(chatIds, userId))[0] ?? null, global: await bookNames(globalIds, userId) };
     }
     case 'wb_all_names':
       return [...new Set((await allBooks(userId)).map((b) => b.name))];
